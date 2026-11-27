@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 // Step 10: the share of the real agent searches (step 1, accio calls in the idea checkouts) that has an FSP request,
-// by accio command; and, for `accio symbol` calls with hits, the file type of the first hit (FSP parses some languages).
+// by accio command; for `accio symbol` calls with hits, the file type of the first hit (FSP parses some languages);
+// and the calls answered from the libraries of the project (a hit in `@lib/…`), which FSP does not index.
 //
 // Usage: bun 10-coverage.mjs [--calls data/calls.jsonl] [--out data/coverage-fsp.json]
 import {writeFileSync} from 'node:fs'
@@ -22,7 +23,10 @@ const by = {}
 const symbolExt = {}
 let symbolNoParse = 0
 let symbolWithHits = 0
+const library = {any: {}, first: {}}
 for (const c of idea) {
+  if (c.topFiles?.some(f => f.startsWith('@lib/'))) library.any[c.kind] = (library.any[c.kind] ?? 0) + 1
+  if (c.topFiles?.[0]?.startsWith('@lib/')) library.first[c.kind] = (library.first[c.kind] ?? 0) + 1
   by[c.kind] = (by[c.kind] ?? 0) + 1
   if (c.kind === 'symbol' && c.topFiles?.length) {
     symbolWithHits++
@@ -37,6 +41,7 @@ const rows = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([kind, calls]) 
 const covered = rows.filter(r => r.fsp && r.kind !== 'semantic').reduce((a, r) => a + r.calls, 0)
 const out = {
   from: dates[0], to: dates.at(-1), total: idea.length, sessions: new Set(idea.map(c => c.session)).size, rows, covered,
+  library: {...library, anyTotal: Object.values(library.any).reduce((a, b) => a + b, 0), firstTotal: Object.values(library.first).reduce((a, b) => a + b, 0)},
   symbolWithHits, symbolNoParse, symbolExt: Object.entries(symbolExt).sort((a, b) => b[1] - a[1]).slice(0, 15),
 }
 writeFileSync(opts.out, JSON.stringify(out, null, 1))

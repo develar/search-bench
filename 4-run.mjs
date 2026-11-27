@@ -2,11 +2,13 @@
 // Step 4: runs the corpus live on both tools, on the same checkout.
 // Output: data/runs.jsonl (appended per query), data/run-meta.json, data/snapshot/.
 //
-// Usage: bun 4-run.mjs [--max 5] [--kinds text,regex] [--resume] [--reps 3] [--qid q001,q002] [--tools accio,fsp --fsp <fsp-server>]
+// Usage: bun 4-run.mjs [--max 5] [--kinds text,regex] [--resume] [--reps 3] [--qid q001,q002] [--tools accio,accio-serve,fsp --fsp <fsp-server>]
+// `accio` is the CLI as an agent runs it (a process per query); `accio-serve` the same queries to one `accio serve`
+// process, the server form that answers like FSP inside a running process.
 import {mkdirSync, existsSync, readFileSync, appendFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {parseArgs} from 'node:util'
-import {loadavg} from 'node:os'
+import {cpus, loadavg, totalmem} from 'node:os'
 import {readJsonl} from './lib/jsonl.mjs'
 import {McpStdio} from './lib/mcp-stdio.mjs'
 import {REPO, gitHead, loadUniverse, readRepoFile} from './lib/universe.mjs'
@@ -14,6 +16,7 @@ import {fileNameCandidates} from './lib/candidates.mjs'
 import {accioRefreshNote, parseAccioHeaders} from './lib/accio-cmd.mjs'
 import {LspStdio} from './lib/lsp-stdio.mjs'
 import {fspRequest, fspOutcome} from './lib/fsp.mjs'
+import {AccioServe, serveRequest} from './lib/accio-serve.mjs'
 
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
@@ -184,7 +187,27 @@ async function runFsp(srv, e, limit) {
   const bytes = Buffer.byteLength(JSON.stringify(r.result ?? r.error ?? null))
   return {ms: r.ms, bytes, ...fspOutcome(req, r, [REPO]), request: {method: req.method, params: req.params}}
 }
-const toolForm = (tool, e) => (tool === 'fsp' ? !fspRequest(e, REPO, e.limit).unsupported : !!e[tool])
+const toolForm = (tool, e) => (tool === 'fsp' ? !fspRequest(e, REPO, e.limit).unsupported : tool === 'accio-serve' ? !!e.accio && !serveRequest(e.accio).unsupported : !!e[tool])
+
+async function runServe(srv, e, limit) {
+  const req = serveRequest(accioArgv(e, {limit, json: false}))
+  if (req.unsupported) return {ms: 0, bytes: 0, outcome: 'unsupported', hits: [], complete: null, error: req.unsupported}
+  let r
+  try {
+    r = await srv.request(req.method, req.params, TIMEOUT)
+  }
+  catch (err) {
+    if (err.timeout) return {ms: TIMEOUT, bytes: 0, outcome: 'timeout', hits: [], complete: false, error: 'client timeout'}
+    throw err
+  }
+  const base = {ms: r.ms, bytes: r.bytes, request: req}
+  if (r.error) {
+    const unsupported = /regex parse error|look-around|backreference|unrecognized escape|repetition operator/i.test(r.error.message ?? '')
+    return {...base, outcome: unsupported ? 'unsupported' : 'error', hits: [], complete: null, error: `${r.error.code}: ${r.error.message}`.slice(0, 400)}
+  }
+  const h = accioJsonHits(e, r.result?.answer)
+  return {...base, ...h, notes: r.result?.notes?.length ? r.result.notes : undefined, outcome: h.complete === false ? 'cut' : 'ok'}
+}
 
 // --- preflight
 const meta = {startedAt: new Date().toISOString(), repo: REPO, head: await gitHead()}
@@ -202,8 +225,10 @@ meta.accioStats = (await spawnText([opts.accio, 'stats', '--no-build'], 20000)).
 meta.loadAvgStart = loadavg()
 meta.accioVersion = Bun.spawnSync([opts.accio, '--version']).stdout.toString().trim()
 meta.tools = TOOLS
+meta.machine = {cpu: cpus()[0]?.model, cores: cpus().length, memGib: Math.round(totalmem() / 2 ** 30)}
 let mcp = null
 let fsp = null
+let serve = null
 if (has('ijproxy')) {
   mcp = new McpStdio({command: ['bun', opts.proxy], cwd: REPO})
   const init = await mcp.initialize()
@@ -245,6 +270,22 @@ if (has('fsp')) {
   meta.fspStatus = st
   meta.fspReadyMs = performance.now() - t0
 }
+if (has('accio-serve')) {
+  serve = new AccioServe({accio: opts.accio, cwd: REPO})
+  const t0 = performance.now()
+  meta.serveInit = await serve.init()
+  // A root without an index builds it at `init`; a query answers `indexing` until it is ready.
+  for (;;) {
+    const r = await serve.request('files', {patterns: ['README.md'], limit: '1'}, 120_000)
+    if (!r.error) break
+    if (r.error.code !== 'indexing' || performance.now() - t0 > 30 * 60_000) {
+      console.error('accio serve does not answer:', JSON.stringify(r.error), serve.stderr.slice(-400))
+      process.exit(2)
+    }
+    await Bun.sleep(1000)
+  }
+  meta.serveReadyMs = performance.now() - t0
+}
 await Bun.write(opts.meta, JSON.stringify(meta, null, 2))
 console.log(`HEAD ${meta.head.slice(0, 10)}, dirty ${meta.dirtyFiles}, ${meta.accioVersion}, ${meta.proxyInstructions ?? ''} ${meta.fspVersion ?? ''}`)
 console.log(`queries ${corpus.length}, reps ${REPS}`)
@@ -262,7 +303,7 @@ for (const e of corpus) {
     const order = (rep + qi) % 2 === 0 ? TOOLS : [...TOOLS].reverse()
     for (const tool of order) {
       if (!toolForm(tool, e)) continue
-      const r = tool === 'ijproxy' ? await runIj(mcp, e, e.limit) : tool === 'fsp' ? await runFsp(fsp, e, e.limit) : await runAccio(e, {limit: e.limit, json: false})
+      const r = tool === 'ijproxy' ? await runIj(mcp, e, e.limit) : tool === 'fsp' ? await runFsp(fsp, e, e.limit) : tool === 'accio-serve' ? await runServe(serve, e, e.limit) : await runAccio(e, {limit: e.limit, json: false})
       const pass = rep === 0 ? 'warmup' : 'timed'
       const keepHits = tool !== 'accio' && rep === 1
       write({qid: e.qid, tool, pass, rep, ...r, hits: keepHits ? r.hits : undefined, nHits: r.hits?.length ?? r.count ?? null})
@@ -278,6 +319,7 @@ for (const e of corpus) {
   // A query FSP has no request for is still recorded: an `unsupported` answer, graded as a miss.
   if (has('fsp') && ['text', 'regex', 'file', 'symbol'].includes(e.kind)) write({qid: e.qid, tool: 'fsp', pass: 'grade', ...(grade.fsp = await runFsp(fsp, e, GRADE_LIMIT))})
   if (has('accio') && e.accio) write({qid: e.qid, tool: 'accio', pass: 'grade', ...(grade.accio = await runAccio(e, {limit: GRADE_LIMIT, json: true}))})
+  if (has('accio-serve') && toolForm('accio-serve', e)) write({qid: e.qid, tool: 'accio-serve', pass: 'grade', ...(grade['accio-serve'] = await runServe(serve, e, GRADE_LIMIT))})
   // Snapshot the files the grader reads.
   if (e.kind !== 'file') {
     const files = new Set(fileNameCandidates(e, universe))
@@ -305,3 +347,4 @@ await Bun.write(opts.meta, JSON.stringify(meta, null, 2))
 console.log(`done; drifted files ${drifted.length}; HEAD at end ${meta.headAtEnd.slice(0, 10)}`)
 mcp?.close()
 await fsp?.shutdown()
+await serve?.close()

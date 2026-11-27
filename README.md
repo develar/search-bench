@@ -27,36 +27,55 @@ Step 1 leaves out the sessions in `data/exclude-sessions.txt` and the sessions t
 
 ## FSP × accio
 
-The same corpus also compares accio with [FSP](https://github.com/JetBrains/file-search-protocol) (`fsp-server`, the stdio JSON-RPC server). The report is one standalone HTML file: index cost, a second worktree, search speed, answers, the agent calls FSP has no request for, and declarations outside code. The 2026-11-27 run used fsp-server v0.0.18 and accio 0.51.2 on an Ultimate checkout.
-
-Each step uses one checkout `A` (a second one, `B`, at the same commit, for the worktree cost) that must not change during the run, and its own state in `STATE`, so that your accio cache is not touched:
+The same corpus also compares accio with [FSP](https://github.com/JetBrains/file-search-protocol) (`fsp-server`, a stdio JSON-RPC server). One command runs it:
 
 ```sh
-export A=<checkout> B=<second checkout, same commit> STATE=~/.cache/fsp-bench
-mkdir -p $STATE/fsp-v0.0.18 && (cd $STATE/fsp-v0.0.18 && gh release download v0.0.18 -R JetBrains/file-search-protocol -p 'fsp-server-0.1.0-227921d-aarch64-apple-darwin.tar.gz' -p SHA256SUMS && shasum -a 256 -c --ignore-missing SHA256SUMS && tar -xzf fsp-server-*.tar.gz)
-export FSP=$STATE/fsp-v0.0.18/fsp-server-0.1.0-227921d-aarch64-apple-darwin/fsp-server
-export BENCH_REPO=$A BENCH_UNIVERSE=$PWD/data/universe-fsp.txt ACCIO_HOME=$STATE/accio-home
-
-bun 7-build.mjs --a $A --b $B --fsp $FSP --home $STATE                                  # index cost; data/build-fsp.json
-bun 7-build.mjs --a $A --b $B --fsp $FSP --home $STATE --phases fsp-resident,accio-resident
-bun 4-run.mjs --tools accio,fsp --kinds text,regex,file,symbol --fsp $FSP --fsp-data $STATE/fsp-data \
-  --reps 3 --out data/runs-fsp.jsonl --meta data/run-meta-fsp.json --snapshot data/snapshot-fsp
-bun 5-grade.mjs --runs data/runs-fsp.jsonl --meta data/run-meta-fsp.json --snapshot data/snapshot-fsp \
-  --grades data/grades-fsp.jsonl --out report/compare-fsp.md
-bun 9-structure.mjs --fsp $FSP --fsp-data $STATE/fsp-data                               # data/structure-fsp.json
-bun 10-coverage.mjs                                                                      # data/coverage-fsp.json, from step 1
-bun 11-accio-facts.mjs                                                                   # accio start cost, library count
-bun 8-html-fsp.mjs                                                                       # report/compare-fsp.html
+bun fsp-bench.mjs --a <worktree A> --b <worktree B>    # two clean worktrees of one commit, e.g. two leases of a pool
+bun fsp-bench.mjs --a … --b … --smoke                  # tests the tooling: 2 queries of each kind, 1 rep, a move of 50 commits
 ```
+
+The harness checks first, and stops with exit 2 when something would make the numbers wrong:
+
+- both worktrees are clean and at one commit;
+- the free disk is enough (80 GiB, 10 for `--smoke`);
+- no `accio watch`, `accio serve` or `fsp-server` already serves them;
+- `data/calls.jsonl` (step 1) and `data/corpus.jsonl` (step 3) exist.
+
+It downloads the fsp-server release asset for the machine (`--fsp-release v0.0.18`) and checks its SHA-256 against `SHA256SUMS`. The repository is internal: `gh auth login` with a JetBrains account, or pass `--fsp <binary>`.
+
+The state (the accio homes and the FSP data dir) lives in `--state`, `~/.cache/fsp-bench` by default, so your accio cache is not touched. The outputs go to `--data` and `--report`.
+
+A finished step leaves `data/fsp-bench/<step>.done.json` with its inputs (HEAD, versions, arguments), so a rerun skips it:
+
+- `run` resumes at the first query that has no `done` record;
+- `build` runs the phases it has no record of;
+- `--only run,grade`, `--from fresh` and `--force` pick or redo steps.
 
 | Step | What it measures |
 | --- | --- |
-| `7-build.mjs` | Cold build, restart with nothing changed, a second worktree (accio: the same `ACCIO_HOME`; FSP: `copyOf` names `A`), and resident memory with two worktrees. Time, CPU, peak RSS of the process tree and bytes on disk per phase. A process over `--max-rss-gib` (48) is killed. |
-| `4-run.mjs --tools accio,fsp` | Each query on both tools, timed three times, then a grading pass at limit 500. `lib/fsp.mjs` holds the FSP form of a query. |
-| `5-grade.mjs` | Recall and precision against the pooled oracle, as for JetBrains MCP. |
-| `9-structure.mjs` | Registry keys, plugin.xml extension points and actions, Starlark functions and Bazel targets: `accio symbol`, FSP `symbolSearch`, and the length of the FSP text answer an agent would read instead. The probes name Ultimate declarations; change `PROBES` for another repository. |
-| `10-coverage.mjs` | The share of accio calls in the session files (step 1) that has an FSP request. |
-| `11-accio-facts.mjs` | The start cost of the accio process (`accio --version`) and the number of libraries its index covers. |
+| `build` (`7-build.mjs`) | Cold build, restart with nothing changed, a second worktree (accio: the same `ACCIO_HOME`; FSP: `copyOf` names `A`), a cold build of the checkout alone (`ACCIO_NO_LIBS=1`), and resident memory with two worktrees: the accio CLI's watchers, `accio serve`, the FSP server. Time, CPU, peak RSS of the process tree and bytes on disk per phase. A process over `--max-rss-gib` (48) is killed. |
+| `run` (`4-run.mjs --tools accio,accio-serve,fsp`) | Each query on the accio CLI (a process per query, as an agent runs it), on one `accio serve` process (`lib/accio-serve.mjs`), and on fsp-server (`lib/fsp.mjs`). Timed runs, then a grading pass at limit 500. |
+| `grade` (`5-grade.mjs`) | Recall and precision against the pooled oracle, as for JetBrains MCP. |
+| `structure` (`9-structure.mjs`) | Registry keys, plugin.xml extension points and actions, Starlark functions and Bazel targets: `accio symbol`, FSP `symbolSearch`, and the length of the FSP text answer an agent would read instead. The probes name Ultimate declarations; change `PROBES` for another repository. |
+| `coverage` (`10-coverage.mjs`) | The share of accio calls in the session files (step 1) that has an FSP request, and the calls answered from a library. |
+| `facts` (`11-accio-facts.mjs`) | The start cost of the accio process (`accio --version`) and the number of libraries its index covers. |
+| `fresh` (`12-fresh.mjs`) | The time from a write to the first right answer: a function added to a file, a new file, a deleted file, for the FSP server (polled, and with `highWaterMark`), the accio CLI, `accio serve` (without and with `changed`). Then the checkout moved to `HEAD~10000` and back, one tool at a time. The step restores every file and the HEAD it found, and checks both. |
+| `libs` (`13-libs.mjs`) | Names declared in the libraries of the build, from the agent calls whose first accio hit was a library: `accio symbol` against FSP. |
+| `capabilities` (`14-capabilities.mjs`) | The commands FSP has no request for (`references`, `implementations`, `trace`, `impact`, `tests`, `context`, `unused`, `modules`, `diff`, `--ref`), each on a recent question of the agents that still has hits. |
+| `html` (`8-html-fsp.mjs`) | `report/compare-fsp.html`, one standalone page; a section is drawn only when its data exists. `report/compare-fsp.numbers.json` holds the numbers of its scorecard. |
+| `check` (`15-check.mjs`, `lib/checks.mjs`) | The self-checks, exit 1 with the list of violations. |
+
+The self-checks of `15-check.mjs`:
+
+- **Runs:** every query has one grading record per tool with a known outcome, and the timed runs, unless the tool could not run it.
+- **Meta:** the run starts and ends at one HEAD, with no drifted file and a ready FSP index.
+- **Serve:** `accio serve` answers the same hits as the CLI.
+- **Build:** every phase is present, none was killed, and none lacks its bytes or memory.
+- **Coverage:** the rows sum to the total.
+- **Versions:** accio and fsp-server have one version across the data files.
+- **Fresh:** the checkout came back clean, and every probe has a time or a stale mark.
+- **Structure:** every probe has its declaration line.
+- **Numbers:** the scorecard shows what the raw data says (build durations, bytes, the median of the timed runs, the counts).
 
 The rule of the comparison: a query is sent to FSP with its meaning kept (the case rule as `isCaseSensitive`, directory scopes as `dirs`, other scopes as `includes`/`excludes`, a bare accio glob `Foo*` as `**/Foo*`), and nothing is worked around on the client. A query FSP has no request for, or rejects, is a miss for FSP, as an accio miss is for accio.
 
@@ -66,4 +85,4 @@ The rule of the comparison: a query is sent to FSP with its meaning kept (the ca
 
 ## Tests
 
-`bun test` checks the parser of accio commands and answers, the globs, the translation between the tools, and the FSP form of a query and the reading of its answer.
+`bun test` checks the parser of accio commands and answers, the globs, the translation between the tools, the FSP and `accio serve` forms of a query and the reading of their answers, the `accio serve` client (against a fake server in `test/fixtures/`), and the self-checks.

@@ -31,8 +31,9 @@ const corpus = new Map((await readJsonl(opts.corpus)).map(e => [e.qid, e]))
 const runs = await readJsonl(opts.runs)
 const meta = existsSync(opts.meta) ? JSON.parse(readFileSync(opts.meta, 'utf8')) : {}
 const SNAP = opts.snapshot
-// The two tools of the run: accio and the other one (ij-proxy, or fsp).
-const TOOLS = meta.tools?.includes('fsp') ? ['fsp', 'accio'] : ['ijproxy', 'accio']
+// The tools of the run: accio and the other one (ij-proxy, or fsp), then accio-serve when it ran.
+// `accio-serve` is graded like a tool: its answers must equal the CLI's (the check of step 15).
+const TOOLS = [...(meta.tools?.includes('fsp') ? ['fsp', 'accio'] : ['ijproxy', 'accio']), ...(meta.tools?.includes('accio-serve') ? ['accio-serve'] : [])]
 const OTHER = TOOLS[0]
 const LABEL = OTHER === 'fsp' ? 'FSP' : 'IDE'
 const snapIndex = existsSync(join(SNAP, 'index.json')) ? JSON.parse(readFileSync(join(SNAP, 'index.json'), 'utf8')) : {}
@@ -394,7 +395,7 @@ for (const g of gaps.filter(g => gap(g) > 0).sort((x, y) => gap(y) - gap(x)).sli
 h('## Misses by directory')
 md.push('The first two path segments of the lines (or files) that one tool missed and the other found, in the grading pass.')
 md.push('')
-const missDirs = {[OTHER]: new Map(), accio: new Map()}
+const missDirs = Object.fromEntries(TOOLS.map(t => [t, new Map()]))
 for (const g of grades) for (const tool of TOOLS) for (const m of tl(g, tool)?.missed ?? []) {
   const d = m.split('/').slice(0, 2).join('/')
   missDirs[tool].set(d, (missDirs[tool].get(d) ?? 0) + 1)

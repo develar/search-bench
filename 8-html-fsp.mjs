@@ -21,10 +21,15 @@ const {values: opts} = parseArgs({
     coverage: {type: 'string', default: join(HERE, 'data/coverage-fsp.json')},
     structure: {type: 'string', default: join(HERE, 'data/structure-fsp.json')},
     universe: {type: 'string', default: join(HERE, 'data/universe-fsp.txt')},
+    // Optional: a section is drawn only when its data exists.
+    fresh: {type: 'string', default: join(HERE, 'data/fresh-fsp.json')},
+    'libs-probes': {type: 'string', default: join(HERE, 'data/libs-fsp.json')},
+    capabilities: {type: 'string', default: join(HERE, 'data/capabilities-fsp.json')},
     out: {type: 'string', default: join(HERE, 'report/compare-fsp.html')},
   },
 })
 const read = p => JSON.parse(readFileSync(p, 'utf8'))
+const readIf = p => (existsSync(p) ? read(p) : null)
 const B = read(opts.build)
 const grades = await readJsonl(opts.grades)
 const meta = read(opts.meta)
@@ -33,6 +38,11 @@ const floor = existsSync(opts.floor) ? read(opts.floor) : null
 const cov = read(opts.coverage)
 const structure = read(opts.structure)
 const UNIVERSE = readFileSync(opts.universe, 'utf8').split('\n').filter(Boolean).length
+const fresh = readIf(opts.fresh)
+const libProbes = readIf(opts['libs-probes'])
+const caps = readIf(opts.capabilities)
+const REPS = Math.max(...runs.filter(r => r.pass === 'timed').map(r => r.rep))
+const hasServe = grades.some(g => g.tools?.['accio-serve'])
 
 // --- formatting
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c])
@@ -63,6 +73,10 @@ const speed = kinds.map(k => {
   const f = v.map(g => tl(g, 'fsp').ms)
   return {k, n: v.length, v, accio: {p50: median(a), p90: quantile(a, 0.9)}, fsp: {p50: median(f), p90: quantile(f, 0.9)}}
 })
+const serveSpeed = kinds.map(k => {
+  const v = grades.filter(g => g.kind === k && answered(tl(g, 'accio-serve')) && answered(tl(g, 'fsp')))
+  return {k, n: v.length, serve: {p50: median(v.map(g => tl(g, 'accio-serve').ms))}, fsp: {p50: median(v.map(g => tl(g, 'fsp').ms))}}
+})
 const failed = t => grades.filter(g => ['unsupported', 'error'].includes(tl(g, t)?.outcome))
 const archiveMiss = grades.filter(g => (tl(g, 'accio')?.missed ?? []).some(m => m.includes('openspec/changes/archive/')))
 const recallOf = (t, ks) => {
@@ -92,7 +106,14 @@ const SCORE = [
     {label: 'Disk it adds', a: B['accio-second'].homeBytes - B['accio-noop'].homeBytes, f: B['fsp-second'].dataDirBytes - B['fsp-hot'].dataDirBytes, fmt: fbytes, better: 'lower'},
     {label: 'Memory, two worktrees open', a: B['accio-resident'].two.rssKb * 1024, f: B['fsp-resident'].two.rssKb * 1024, fmt: fbytes, better: 'lower', note: 'accio: one watcher each; FSP: one server'},
   ]},
-  {group: 'Answer a search (median)', rows: speed.map(s => ({label: KIND[s.k], a: s.accio.p50, f: s.fsp.p50, fmt: fms, better: 'lower', note: s.k === 'text' ? 'accio starts a process per query' : null}))},
+  ...(B['accio-cold-nolibs'] ? [{group: 'Build the checkout alone (accio without libraries)', rows: [
+    {label: 'Cold build, checkout only', a: B['accio-cold-nolibs'].wallMs / 1000, f: readyMs(FC) / 1000, fmt: fsec, better: 'lower', note: 'ACCIO_NO_LIBS=1: the files FSP indexes'},
+    {label: 'Index on disk, checkout only', a: B['accio-cold-nolibs'].homeBytes, f: FC.dataDirBytes, fmt: fbytes, better: 'lower'},
+    {label: 'Peak memory, checkout only', a: B['accio-cold-nolibs'].peakTreeRssKb * 1024, f: FC.peakTreeRssKb * 1024, fmt: fbytes, better: 'lower'},
+  ]}] : []),
+  {group: 'Answer a search (median)', rows: speed.map(s => ({label: KIND[s.k], a: s.accio.p50, f: s.fsp.p50, fmt: fms, better: 'lower', note: s.k === 'text' ? 'accio as an agent runs it: a process per query' : null}))},
+  ...(hasServe ? [{group: 'Answer a search, server to server (median)', rows: serveSpeed.map(s => ({label: `${KIND[s.k]}, accio serve`, a: s.serve.p50, f: s.fsp.p50, fmt: fms, better: 'lower', note: s.k === 'text' ? 'one accio serve process, as FSP is one server' : null}))
+    .concat(B['accio-serve-resident'] ? [{label: 'Memory, two worktrees, accio serve', a: B['accio-serve-resident'].two.rssKb * 1024, f: B['fsp-resident'].two.rssKb * 1024, fmt: fbytes, better: 'lower'}] : [])}] : []),
   {group: 'Answers', rows: [
     {label: 'Text and regex recall', a: recallOf('accio', ['text', 'regex']), f: recallOf('fsp', ['text', 'regex']), fmt: pc, better: 'higher', max: 1, note: archiveMiss.length ? `accio skips OpenSpec’s archive (${archiveMiss.length} queries)` : null},
     {label: 'File name recall', a: recallOf('accio', ['file']), f: recallOf('fsp', ['file']), fmt: pc, better: 'higher', max: 1},
@@ -238,6 +259,81 @@ function declMatrix() {
   return `<div class="tw"><table class="decl"><thead><tr><th>Name</th><th><span class="key k-accio"></span>accio symbol</th><th><span class="key k-fsp"></span>FSP symbolSearch</th><th>FSP text search: lines to read</th></tr></thead><tbody>${rows}</tbody></table></div>`
 }
 
+// --- changes on disk: the time from the write to the first correct answer, per tool and probe
+const TOOLN = {fsp: 'FSP', 'fsp-mark': 'FSP, request with highWaterMark', accio: 'accio CLI', 'accio-serve': 'accio serve', 'accio-serve-changed': 'accio serve, told what changed'}
+const SCEN = {edit: 'A function added to a file', add: 'A new file', delete: 'A file deleted'}
+const toolKey = t => (t.startsWith('fsp') ? 'fsp' : 'accio')
+function freshSection() {
+  if (!fresh) return ''
+  const files = fresh.runs.filter(r => r.scenario !== 'move')
+  const kindsOf = [...new Set(files.flatMap(r => r.probes.map(p => p.kind)))]
+  const all = files.flatMap(r => r.probes.map(p => p.correctAtMs)).filter(x => x != null)
+  const hi = Math.max(1000, ...all)
+  const w = v => Math.max(3, (Math.log10(v + 1) / Math.log10(hi + 1)) * 120)
+  const cell = p => {
+    if (p.correctAtMs == null) return `<td><span class="stale" tabindex="0" data-tip="${esc(`still wrong after ${fms(fresh.waitMs)}, ${p.attempts} requests`)}">stale</span></td>`
+    const tip = `${fms(p.correctAtMs)} from the write to the right answer; ${p.first.ok ? 'the first answer was right' : `the first answer was wrong, right after ${p.attempts} requests`}${p.labels?.length ? `; ${p.labels.join(', ')}` : ''}`
+    return `<td><span class="lines" tabindex="0" data-tip="${esc(tip)}"><span class="lbar t-${p.tool}" style="width:${w(p.correctAtMs).toFixed(0)}px"></span>${fms(p.correctAtMs)}${p.first.ok ? '' : ' <span class="sub-i">first wrong</span>'}</span></td>`
+  }
+  let last = null
+  const rows = files.map(r => {
+    const head = r.scenario !== last ? `<tr class="grp"><th colspan="${kindsOf.length + 1}" scope="colgroup">${esc(SCEN[r.scenario] ?? r.scenario)}</th></tr>` : ''
+    last = r.scenario
+    return `${head}<tr><th scope="row"><span class="key k-${toolKey(r.tool)}"></span>${esc(TOOLN[r.tool] ?? r.tool)}</th>${kindsOf.map(k => {
+      const p = r.probes.find(x => x.kind === k)
+      return p ? cell({...p, tool: toolKey(r.tool)}) : '<td>–</td>'
+    }).join('')}</tr>`
+  }).join('')
+  const moves = fresh.runs.filter(r => r.scenario === 'move')
+  const moveRows = moves.flatMap(r => r.legs.map((l, i) => {
+    const t = p => (p.correctAtMs == null ? 'stale' : fsec(p.correctAtMs / 1000))
+    const [appear, gone] = l.probes
+    return `<tr><th scope="row"><span class="key k-${toolKey(r.tool)}"></span>${esc(TOOLN[r.tool] ?? r.tool)}<span class="sub">${i === 0 ? `to ${esc(fresh.move.spec)}` : 'back to HEAD'}</span></th>
+      <td class="r">${t(appear)}</td><td class="r">${t(gone)}</td><td class="r">${l.readyMs == null ? '–' : fsec(l.readyMs / 1000)}</td>
+      <td class="r">${l.peakRssKb ? fbytes(l.peakRssKb * 1024) : '–'}</td><td class="r">${l.diskBytes?.[0] != null && l.diskBytes?.[1] != null ? fbytes(Math.abs(l.diskBytes[1] - l.diskBytes[0])) : '–'}</td></tr>`
+  })).join('')
+  return `<section>
+  <h2>When files change</h2>
+  <p class="note">The time from a write on the disk to the first right answer, each tool with a change of its own. accio answers from the disk at the time of the query; FSP keeps its index current with a file watcher, and a request may carry a high water mark to wait for every earlier change. A bar is on a log scale; <b>stale</b> is still wrong after ${fms(fresh.waitMs)}.</p>
+  <div class="tw"><table class="decl"><thead><tr><th>Tool</th>${kindsOf.map(k => `<th>${esc({text: 'Text', file: 'File name', symbol: 'Declaration'}[k] ?? k)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
+  ${moves.length ? `<h3>Moving the checkout ${esc(fresh.move.spec)}: ${num(fresh.move.changedFiles)} files change</h3>
+  <p class="note"><code>${esc(fresh.move.onlyRev)}</code> exists only in the older tree, <code>${esc(fresh.move.onlyHead)}</code> only at HEAD. One tool ran at a time; the time is from the start of <code>git checkout</code>.</p>
+  <div class="tw"><table><thead><tr><th>Tool</th><th class="r">Old file appears</th><th class="r">New file gone</th><th class="r">Index ready</th><th class="r">Peak memory</th><th class="r">Disk change</th></tr></thead><tbody>${moveRows}</tbody></table></div>` : ''}
+</section>`
+}
+
+// --- library declarations: accio indexes the libraries of the build, FSP the checkout
+function libsSection() {
+  if (!libProbes) return ''
+  const rows = libProbes.probes.map(p => `<tr><th scope="row"><code>${esc(p.name)}</code><span class="sub">${p.source === 'agent session' ? `asked by agents ${p.calls}×` : 'sample'}</span></th>
+    <td>${p.accio.first ? `<span class="mk mk-first mk-accio"></span><code class="path">${esc(p.accio.first.file)}:${p.accio.first.line}</code><span class="sub">${fms(p.accio.ms)}</span>` : `<span class="mk mk-miss"></span>no library hit`}</td>
+    <td><span class="mk mk-miss"></span>${p.fsp.symbolHits ? `${p.fsp.symbolHits} declarations of the simple name in the checkout` : 'nothing'}<span class="sub">text search: ${num(p.fsp.textFiles)}${p.fsp.textCut ? '+' : ''} files mention it</span></td></tr>`).join('')
+  const L = cov.library
+  return `<section>
+  <h2>Declarations in libraries</h2>
+  <p class="note">accio also indexes the sources and class files of the ${accioLibs.toLocaleString('en-US')} libraries the build uses, so a question about a library type lands on its declaration. FSP indexes the search folders, so the agent gets the checkout’s uses at best.${L ? ` In the session files, ${num(L.anyTotal)} of ${num(cov.total)} accio calls had a library hit and ${num(L.firstTotal)} a library hit first.` : ''}</p>
+  <div class="tw"><table class="libs"><thead><tr><th>Name</th><th><span class="key k-accio"></span>accio symbol</th><th><span class="key k-fsp"></span>FSP</th></tr></thead><tbody>${rows}</tbody></table></div>
+</section>`
+}
+
+// --- what else accio answers: each command FSP has no request for, on a real question of the agents
+function capsSection() {
+  if (!caps) return ''
+  const callsOf = k => cov.rows.find(r => r.kind === k)?.calls
+  const CMD = {references: 'accio references', implementations: 'accio implementations', trace: 'accio trace', impact: 'accio impact', tests: 'accio tests', context: 'accio context', unused: 'accio unused', modules: 'accio modules', diff: 'accio diff', ref: 'accio --ref REV …'}
+  const rows = caps.rows.map(r => r.missing
+    ? `<tr><th scope="row">${esc(r.asks)}</th><td><code>${esc(CMD[r.kind])}</code></td><td colspan="3" class="sub-i">${esc(r.missing)}</td><td>none</td></tr>`
+    : `<tr><th scope="row">${esc(r.asks)}<span class="sub">${callsOf(r.kind) ? `${num(callsOf(r.kind))} agent calls` : 'no agent call in the period'}</span></th>
+      <td><code>${esc(CMD[r.kind])}</code><details class="ex"><summary>${esc(String(r.q).slice(0, 48))}</summary><pre>${esc(r.head)}</pre></details></td>
+      <td class="r">${fms(r.ms)}</td><td class="r">${r.hits ?? '–'}</td><td>${esc(r.quality ?? '–')}${r.complete === false ? ', partial' : ''}</td><td>none</td></tr>`).join('')
+  return `<section>
+  <h2>What else accio answers</h2>
+  <p class="note">The questions FSP has no request for, each asked on this checkout with a recent question of the agents. The type and call graph of accio answer them as a lead with its quality: <code>structural</code> from recorded declarations and resolved calls, <code>heuristic</code> where names are guessed.</p>
+  <div class="tw"><table class="caps"><thead><tr><th>The agent asks</th><th>accio</th><th class="r">Time</th><th class="r">Hits</th><th>Quality</th><th><span class="key k-fsp"></span>FSP</th></tr></thead><tbody>${rows}</tbody></table></div>
+  <p class="note">FSP has what accio has not: the declaration around a text match (<code>enclosing</code>), an explanation of an empty answer, unsaved editor buffers (<code>didOpen</code>), a high water mark, streamed results and cancellation of a running search.</p>
+</section>`
+}
+
 // --- the gaps, as short lists
 const gapList = (list, t) => list.map(g => {
   const x = tl(g, t)
@@ -355,6 +451,14 @@ table.decl td { white-space: nowrap }
 .mk-l { color: var(--fg2); font-size: 13px } .mk-miss + .mk-l { color: var(--muted) }
 .lines { display: inline-flex; align-items: center; gap: 8px; color: var(--fg2); font-size: 13px; font-variant-numeric: tabular-nums; outline: none }
 .lbar { display: inline-block; height: 8px; border-radius: 0 4px 4px 0; background: var(--both) }
+.lbar.t-accio { background: var(--accio) } .lbar.t-fsp { background: var(--fsp) }
+.stale { display: inline-block; font-size: 12px; font-weight: 600; color: var(--crit); border: 1px solid var(--crit); border-radius: 999px; padding: 0 8px; outline: none }
+.sub-i { color: var(--muted); font-size: 12px }
+code.path { font-size: 12px; word-break: break-all }
+table.libs th[scope=row] { min-width: 200px; word-break: break-word } table.libs td { min-width: 180px }
+table.caps td, table.caps th { vertical-align: top }
+details.ex summary { font-size: 12px; color: var(--muted); cursor: pointer }
+details.ex pre { font: 11.5px/1.45 var(--mono); max-width: min(520px, 70vw); overflow-x: auto; white-space: pre; background: var(--soft); border-radius: 6px; padding: 8px 10px; margin: 6px 0 0 }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px }
 .cols > div { min-width: 0; display: grid; gap: 10px; align-content: start }
 ul.gaps { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px }
@@ -363,7 +467,7 @@ ul.gaps li { background: var(--panel); border: 1px solid var(--line); border-rad
 .kchip { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; background: var(--soft); border-radius: 4px; padding: 1px 6px; margin-right: 8px; color: var(--fg2) }
 code { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere }
 td code, li code, p code { background: var(--soft); padding: 1px 5px; border-radius: 4px }
-.note { font-size: 13.5px; color: var(--fg2) }
+.note { font-size: 13.5px; color: var(--fg2); overflow-wrap: anywhere }
 details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0 16px }
 details > summary { cursor: pointer; padding: 12px 0; font-weight: 500; color: var(--fg2); font-size: 14px }
 details[open] > summary { border-bottom: 1px solid var(--soft); margin-bottom: 8px }
@@ -378,7 +482,7 @@ details > .tw { border: 0; margin: 0 -16px 8px } details ul { margin: 4px 0 16px
 <header class="head">
   <h1>FSP × accio on Ultimate</h1>
   <p class="lede">Two code-search indexes on one checkout of the IntelliJ monorepo, compared on what they cost to build and keep, how fast they answer real agent searches, how complete the answers are, and what they can be asked at all.</p>
-  <div class="facts"><span>checkout <b>${esc(meta.head?.slice(0, 10))}</b> · ${num(UNIVERSE)} files</span><span><b>${esc(meta.accioVersion)}</b></span><span><b>${esc(meta.fspVersion)}</b>, release v0.0.18</span><span>MacBook Pro, 18 cores, 128 GiB</span><span>${esc(meta.startedAt?.slice(0, 10))}</span></div>
+  <div class="facts"><span>checkout <b>${esc(meta.head?.slice(0, 10))}</b> · ${num(UNIVERSE)} files</span><span><b>${esc(meta.accioVersion)}</b></span><span><b>${esc(meta.fspVersion)}</b></span>${meta.machine ? `<span>${esc(meta.machine.cpu)}, ${meta.machine.cores} cores, ${meta.machine.memGib} GiB</span>` : ''}<span>${esc(meta.startedAt?.slice(0, 10))}</span></div>
   ${loadNote}
 </header>
 
@@ -391,7 +495,7 @@ details > .tw { border: 0; margin: 0 -16px 8px } details ul { margin: 4px 0 16px
 
 <section>
   <h2>How fast each query was answered</h2>
-  <p class="note">Every dot is one of the agents’ queries: the median of three runs after a warm-up, at the limit the agent asked for. The black tick is the median of the kind. Hover a dot for the query.</p>
+  <p class="note">Every dot is one of the agents’ queries: the median of ${REPS} runs after a warm-up, at the limit the agent asked for. The black tick is the median of the kind. Hover a dot for the query.</p>
   <div class="legend"><span><span class="key k-accio"></span>accio</span><span><span class="key k-fsp"></span>FSP</span></div>
   <div class="tw">${strip()}</div>
   <details><summary>Show the numbers</summary><div class="tw">${speedTable()}</div></details>
@@ -399,7 +503,7 @@ details > .tw { border: 0; margin: 0 -16px 8px } details ul { margin: 4px 0 16px
 
 <section>
   <h2>Which queries each answered in full</h2>
-  <p class="note">One square per query, graded against every line or file that truly matches. accio missed lines only under OpenSpec’s archive, which it leaves out on purpose. FSP could not run ${failed('fsp').length} queries: one it rejects, ${failed('fsp').length - 1} it has no request for.</p>
+  <p class="note">One square per query, graded against every line or file that truly matches. accio missed lines only under OpenSpec’s archive, which it leaves out on purpose. FSP could not run ${failed('fsp').length} queries; the list below says why for each.</p>
   <div class="legend"><span><span class="cell full"></span>every match found</span><span><span class="cell part"></span>some matches missed</span><span><span class="cell fail"></span>could not run</span><span><span class="cell empty"></span>nothing to find</span><span>filled in the tool’s color</span></div>
   <div class="cells-wrap">${cells()}</div>
   <div class="cols">
@@ -424,15 +528,19 @@ details > .tw { border: 0; margin: 0 -16px 8px } details ul { margin: 4px 0 16px
   ${declMatrix()}
 </section>
 
+${freshSection()}
+${libsSection()}
+${capsSection()}
+
 <details>
   <summary>How it was measured</summary>
   <ul>
-    <li><b>Builds.</b> Each phase ran alone on worktrees of the Branch Deck pool at one commit: <code>accio index</code> with an empty <code>ACCIO_HOME</code>; <code>fsp-server</code> over stdio with an empty <code>FSP_DATA_DIR</code>, default settings (watcher, declaration index, BM25 semantic index), timed from <code>initialize</code> to <code>workspace/indexReady</code>. Memory is the resident size of the process tree, sampled every 250 ms. Resident memory is measured idle, after a few queries; accio’s per-worktree watcher held 88 MiB in one worktree and 455 MiB in the other.</li>
-    <li><b>Queries.</b> The 160 text, regex, file and symbol searches of the November 11 comparison with JetBrains MCP, from Claude Code sessions in this repository. Three timed runs after a warm-up; a grading run at limit 500. The truth for text is every line that matches in the files either tool returned or that are named like the query; for files, every tracked or untracked file that matches the glob.</li>
+    <li><b>Builds.</b> Each phase ran alone on worktrees of the Branch Deck pool at one commit: <code>accio index</code> with an empty <code>ACCIO_HOME</code>; <code>fsp-server</code> over stdio with an empty <code>FSP_DATA_DIR</code>, default settings (watcher, declaration index, BM25 semantic index), timed from <code>initialize</code> to <code>workspace/indexReady</code>. Memory is the resident size of the process tree, sampled every 250 ms. Resident memory is measured idle, after a few queries${B['accio-resident']?.watchers?.length ? `; accio’s per-worktree watchers held ${B['accio-resident'].watchers.map(w => fbytes(w.rssKb * 1024)).join(' and ')}` : ''}.</li>
+    <li><b>Queries.</b> The 160 text, regex, file and symbol searches of the November 11 comparison with JetBrains MCP, from Claude Code sessions in this repository. ${REPS} timed runs after a warm-up; a grading run at limit 500.${hasServe ? ' accio ran twice: as the CLI an agent runs (a process per query) and as one <code>accio serve</code> process; both give the same answers (step 15 checks it).' : ''} The truth for text is every line that matches in the files either tool returned or that are named like the query; for files, every tracked or untracked file that matches the glob.</li>
     <li><b>Translation.</b> FSP gets the meaning of the query: the case rule through <code>isCaseSensitive</code>, directory scopes as <code>dirs</code>, other scopes as <code>includes</code>/<code>excludes</code>, a bare glob of accio (<code>Foo*</code>, the file name anywhere) as <code>**/Foo*</code>. A query FSP cannot express in one request is sent as written or counted as not run; nothing is filtered on the client.</li>
     <li><b>FSP partial answers.</b> ${fspPartial.length} queries scoped to directories this checkout does not have: FSP scanned and said <code>partial</code>; the answers are graded like any other.</li>
     <li><b>Not compared.</b> The corpus’s 30 references, semantic and context queries (no FSP request, or BM25 only); answer size (accio prints text for an agent, FSP returns JSON for a client).</li>
-    <li><b>Reproduce.</b> <a href="https://github.com/develar/search-bench#fsp--accio">develar/search-bench</a>, section “FSP × accio”: steps <code>7-build.mjs</code>, <code>4-run.mjs --tools accio,fsp</code>, <code>5-grade.mjs</code>, <code>9-structure.mjs</code>, <code>10-coverage.mjs</code>, <code>11-accio-facts.mjs</code>, <code>8-html-fsp.mjs</code>.</li>
+    <li><b>Reproduce.</b> <a href="https://github.com/develar/search-bench#fsp--accio">develar/search-bench</a>: <code>bun fsp-bench.mjs --a &lt;worktree&gt; --b &lt;worktree&gt;</code> runs every step, then checks the data and this page’s numbers (step 15).</li>
   </ul>
 </details>
 </main>
@@ -482,4 +590,7 @@ details > .tw { border: 0; margin: 0 -16px 8px } details ul { margin: 4px 0 16px
 </html>
 `
 await Bun.write(opts.out, html)
-console.log(`-> ${opts.out} (${html.length} bytes)`)
+// The numbers of the scorecard beside the page: step 15 checks them against the raw data.
+const numbersFile = opts.out.replace(/\.html$/, '') + '.numbers.json'
+await Bun.write(numbersFile, JSON.stringify(SCORE.flatMap(g => g.rows.map(r => ({group: g.group, label: r.label, a: r.a, f: r.f}))), null, 1))
+console.log(`-> ${opts.out} (${Buffer.byteLength(html)} bytes), ${numbersFile}`)

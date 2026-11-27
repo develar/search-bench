@@ -3,12 +3,16 @@
 // The phases run one after another, never in parallel, each with its own process-tree sampler.
 //
 // Usage: bun 7-build.mjs --a <worktree A> --b <worktree B> --fsp <fsp-server> --home <dir> [--phases accio-cold,fsp-cold,...]
+// Phases: accio-cold, accio-noop, accio-second, accio-cold-nolibs (ACCIO_NO_LIBS=1 in a home of its own: the same
+// files FSP indexes), fsp-cold, fsp-hot, fsp-second, fsp-resident, accio-resident, accio-serve-resident.
 // Output: data/build-fsp.json (one record per phase; a rerun replaces the phases it ran), data/build-fsp/*.log
 import {existsSync, mkdirSync, readFileSync, writeFileSync, createWriteStream} from 'node:fs'
 import {join} from 'node:path'
 import {parseArgs} from 'node:util'
 import {loadavg} from 'node:os'
 import {LspStdio} from './lib/lsp-stdio.mjs'
+import {AccioServe} from './lib/accio-serve.mjs'
+import {cpuSeconds, duBytes, sampleTree, treeRssKb} from './lib/proc.mjs'
 
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
@@ -25,8 +29,10 @@ const {values: opts} = parseArgs({
 })
 for (const k of ['a', 'b', 'fsp', 'home']) if (!opts[k]) throw new Error(`--${k} is required`)
 const ACCIO_HOME = join(opts.home, 'accio-home')
+const ACCIO_HOME_NOLIBS = join(opts.home, 'accio-home-nolibs')
 const FSP_DATA = join(opts.home, 'fsp-data')
-const LOGS = join(HERE, 'data/build-fsp')
+// The logs of the phases beside the output: `data/build-fsp.json` → `data/build-fsp/`.
+const LOGS = opts.out.replace(/\.json$/, '')
 mkdirSync(LOGS, {recursive: true})
 const MAX_RSS_KB = Number(opts['max-rss-gib']) * 1024 * 1024
 const uri = p => 'file://' + p
@@ -34,64 +40,12 @@ const uri = p => 'file://' + p
 const results = existsSync(opts.out) ? JSON.parse(readFileSync(opts.out, 'utf8')) : {}
 const save = () => writeFileSync(opts.out, JSON.stringify(results, null, 2))
 
-// --- process tree sampling: the sum of RSS over a root and its descendants, every 250 ms
-function treeRssKb(root) {
-  const out = Bun.spawnSync(['ps', '-A', '-o', 'pid=,ppid=,rss=']).stdout.toString()
-  const kids = new Map()
-  const rss = new Map()
-  for (const l of out.split('\n')) {
-    const [pid, ppid, r] = l.trim().split(/\s+/).map(Number)
-    if (!pid) continue
-    rss.set(pid, r)
-    if (!kids.has(ppid)) kids.set(ppid, [])
-    kids.get(ppid).push(pid)
-  }
-  let sum = 0
-  const stack = [root]
-  while (stack.length) {
-    const p = stack.pop()
-    sum += rss.get(p) ?? 0
-    stack.push(...(kids.get(p) ?? []))
-  }
-  return sum
-}
-
-function sampler(rootPid, onOver) {
-  let peak = 0
-  const samples = []
-  const t0 = performance.now()
-  const timer = setInterval(() => {
-    const kb = treeRssKb(rootPid)
-    peak = Math.max(peak, kb)
-    if (samples.length < 20000) samples.push([Math.round(performance.now() - t0), kb])
-    if (kb > MAX_RSS_KB) onOver(kb)
-  }, 250)
-  return {stop: () => (clearInterval(timer), {peakRssKb: peak, samples: samples.filter((_, i) => i % 8 === 0)})}
-}
-
-function duBytes(dir) {
-  if (!existsSync(dir)) return null
-  const out = Bun.spawnSync(['du', '-sk', dir]).stdout.toString()
-  return Number(out.split(/\s/)[0]) * 1024
-}
-
-function cpuSeconds(pid) {
-  // `ps -o time=` is the cumulative CPU time of the process: [[dd-]hh:]mm:ss.cc
-  const s = Bun.spawnSync(['ps', '-o', 'time=', '-p', String(pid)]).stdout.toString().trim()
-  if (!s) return null
-  let days = 0
-  let rest = s
-  if (rest.includes('-')) [days, rest] = [Number(rest.split('-')[0]), rest.split('-')[1]]
-  const parts = rest.split(':').map(Number)
-  let sec = 0
-  for (const p of parts) sec = sec * 60 + p
-  return days * 86400 + sec
-}
+const sampler = (pid, onOver) => sampleTree(pid, MAX_RSS_KB, onOver)
 
 // --- accio phases: `accio index` under /usr/bin/time -l
-async function accioIndex(phase, cwd) {
+async function accioIndex(phase, cwd, {home = ACCIO_HOME, env: extra = {}} = {}) {
   const log = join(LOGS, `${phase}.log`)
-  const env = {...process.env, ACCIO_HOME, GIT_OPTIONAL_LOCKS: '0', ACCIO_TIMING: '1'}
+  const env = {...process.env, ACCIO_HOME: home, GIT_OPTIONAL_LOCKS: '0', ACCIO_TIMING: '1', ...extra}
   delete env.ACCIO_IDE
   const t0 = performance.now()
   const load0 = loadavg()[0]
@@ -115,7 +69,7 @@ async function accioIndex(phase, cwd) {
     tool: 'accio', phase, cwd, exit: code, killed, wallMs, load: [load0, loadavg()[0]],
     userS: num(/([\d.]+)\s+user/), sysS: num(/([\d.]+)\s+sys/), maxRssOfOneProcess: num(/(\d+)\s+maximum resident set size/),
     peakTreeRssKb: mem.peakRssKb, rssSamples: mem.samples,
-    homeBytes: duBytes(ACCIO_HOME), stats: stats.slice(0, 6000),
+    homeBytes: duBytes(home), stats: stats.slice(0, 6000), env: extra,
   }
 }
 
@@ -188,6 +142,12 @@ const PHASES = {
   'accio-noop': () => accioIndex('accio-noop', opts.a),
   // A second worktree of the same repository at the same commit, the same home.
   'accio-second': () => accioIndex('accio-second', opts.b),
+  // A cold build without the libraries of the project: the checkout alone, the files FSP indexes.
+  'accio-cold-nolibs': async () => {
+    if (existsSync(ACCIO_HOME_NOLIBS)) throw new Error(`${ACCIO_HOME_NOLIBS} exists: a cold build needs an empty home`)
+    mkdirSync(ACCIO_HOME_NOLIBS, {recursive: true})
+    return accioIndex('accio-cold-nolibs', opts.a, {home: ACCIO_HOME_NOLIBS, env: {ACCIO_NO_LIBS: '1'}})
+  },
   'fsp-cold': async () => {
     if (existsSync(FSP_DATA)) throw new Error(`${FSP_DATA} exists: a cold build needs an empty data dir`)
     mkdirSync(FSP_DATA, {recursive: true})
@@ -225,7 +185,33 @@ const PHASES = {
     out.dataDirBytes = duBytes(FSP_DATA)
     return out
   },
-  // accio has no server: each worktree that is queried gets an `accio watch --project <worktree>` process.
+  // The resident cost of `accio serve`, the server form: one process per worktree, idle after a few queries.
+  'accio-serve-resident': async () => {
+    const out = {tool: 'accio', phase: 'accio-serve-resident'}
+    const servers = []
+    for (const w of [opts.a, opts.b]) {
+      const srv = new AccioServe({accio: opts.accio, cwd: w, env: {ACCIO_HOME}})
+      await srv.init()
+      for (const [m, p] of [['locate', {queries: ['ApplicationManager'], limit: '20'}], ['symbol', {names: ['ApplicationManager'], limit: '5'}], ['files', {patterns: ['PsiFile'], limit: '20'}]]) {
+        const r = await srv.request(m, p, 600_000)
+        if (r.error) throw new Error(`accio serve ${m} in ${w}: ${JSON.stringify(r.error)}`)
+      }
+      servers.push({w, srv})
+    }
+    await Bun.sleep(10000)
+    // The median of ten samples a second apart.
+    const samples = servers.map(() => [])
+    for (let i = 0; i < 10; i++) {
+      servers.forEach(({srv}, j) => samples[j].push(treeRssKb(srv.pid)))
+      await Bun.sleep(1000)
+    }
+    const kb = samples.map(v => v.sort((x, y) => x - y)[5])
+    out.one = {folders: [opts.a], rssKb: kb[0], cpuS: cpuSeconds(servers[0].srv.pid)}
+    out.two = {folders: [opts.a, opts.b], rssKb: kb[0] + kb[1]}
+    for (const {srv} of servers) await srv.close()
+    return out
+  },
+  // The accio CLI has no server: each worktree that is queried gets an `accio watch --project <worktree>` process.
   'accio-resident': async () => {
     const env = {...process.env, ACCIO_HOME, GIT_OPTIONAL_LOCKS: '0'}
     delete env.ACCIO_IDE
@@ -258,7 +244,7 @@ const PHASES = {
   },
 }
 
-for (const ph of opts.phases.split(',')) {
+for (const ph of opts.phases.split(',').filter(Boolean)) {
   console.log(`${new Date().toISOString()} ${ph}: start, load ${loadavg()[0].toFixed(0)}`)
   const r = await PHASES[ph]()
   r.finishedAt = new Date().toISOString()
@@ -266,5 +252,9 @@ for (const ph of opts.phases.split(',')) {
   save()
   const gib = b => (b == null ? '–' : (b / 2 ** 30).toFixed(2) + ' GiB')
   const sec = ms => (ms == null ? '–' : (ms / 1000).toFixed(1) + ' s')
+  if (ph.endsWith('-resident')) {
+    console.log(`${r.finishedAt} ${ph}: one worktree ${gib(r.one.rssKb * 1024)}, two ${gib(r.two.rssKb * 1024)}`)
+    continue
+  }
   console.log(`${r.finishedAt} ${ph}: ${r.tool === 'accio' ? `wall ${sec(r.wallMs)}, user ${r.userS} s, exit ${r.exit}, home ${gib(r.homeBytes)}` : `folder ready ${sec(r.folderReadyMs)}, symbols ready ${sec(r.symbolsReadyMs)}, cpu ${r.cpuS} s, data ${gib(r.dataDirBytes)}`}, peak RSS ${gib(r.peakTreeRssKb * 1024)}${r.killed ? ', KILLED ' + r.killed : ''}`)
 }
