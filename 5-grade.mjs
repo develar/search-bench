@@ -21,13 +21,20 @@ const {values: opts} = parseArgs({
     corpus: {type: 'string', default: join(HERE, 'data/corpus.jsonl')},
     runs: {type: 'string', default: join(HERE, 'data/runs.jsonl')},
     out: {type: 'string', default: join(HERE, 'report/compare.md')},
+    meta: {type: 'string', default: join(HERE, 'data/run-meta.json')},
+    snapshot: {type: 'string', default: join(HERE, 'data/snapshot')},
+    grades: {type: 'string', default: join(HERE, 'data/grades.jsonl')},
   },
 })
 
 const corpus = new Map((await readJsonl(opts.corpus)).map(e => [e.qid, e]))
 const runs = await readJsonl(opts.runs)
-const meta = existsSync(join(HERE, 'data/run-meta.json')) ? JSON.parse(readFileSync(join(HERE, 'data/run-meta.json'), 'utf8')) : {}
-const SNAP = join(HERE, 'data/snapshot')
+const meta = existsSync(opts.meta) ? JSON.parse(readFileSync(opts.meta, 'utf8')) : {}
+const SNAP = opts.snapshot
+// The two tools of the run: accio and the other one (ij-proxy, or fsp).
+const TOOLS = meta.tools?.includes('fsp') ? ['fsp', 'accio'] : ['ijproxy', 'accio']
+const OTHER = TOOLS[0]
+const LABEL = OTHER === 'fsp' ? 'FSP' : 'IDE'
 const snapIndex = existsSync(join(SNAP, 'index.json')) ? JSON.parse(readFileSync(join(SNAP, 'index.json'), 'utf8')) : {}
 const drifted = new Set(meta.drifted ?? [])
 const universeList = await loadUniverse()
@@ -140,13 +147,18 @@ for (const [qid, rs] of byQ) {
   if (!e) continue
   const g = {qid, kind: e.kind, origin: e.origin, q: e.q, scopes: e.scopes, limit: e.limit, modeChanged: !!e.modeChanged, hard: e.hard, tools: {}}
   const inScope = scopeMatcher(e.scopes ?? [])
-  const grade = {ijproxy: answer(rs, 'ijproxy', 'grade'), accio: answer(rs, 'accio', 'grade')}
-  const asked = {ijproxy: answer(rs, 'ijproxy', 'asked'), accio: answer(rs, 'accio', 'asked')}
+  const grade = Object.fromEntries(TOOLS.map(t => [t, answer(rs, t, 'grade')]))
+  // A query a tool rejects or has no form for has no timed answer; its grading answer stands for the asked one too.
+  const failed = r => r && (r.outcome === 'unsupported' || r.outcome === 'error')
+  const asked = Object.fromEntries(TOOLS.map(t => [t, answer(rs, t, 'asked') ?? (failed(grade[t]) ? grade[t] : undefined)]))
 
   // Speed from the timed runs.
-  for (const tool of ['ijproxy', 'accio']) {
+  for (const tool of TOOLS) {
     const timed = rs.filter(r => r.tool === tool && r.pass === 'timed')
-    if (!timed.length) continue
+    if (!timed.length) {
+      if (grade[tool]) g.tools[tool] = {ms: null, msMax: null, bytes: null, timeouts: 0, refresh: false, outcome: grade[tool].outcome, error: grade[tool].error ?? null}
+      continue
+    }
     g.tools[tool] = {
       ms: median(timed.map(r => r.ms)),
       msMax: Math.max(...timed.map(r => r.ms)),
@@ -159,7 +171,7 @@ for (const [qid, rs] of byQ) {
   }
   if (e.unsupported) g.unsupported = e.unsupported
   const files = new Set()
-  for (const tool of ['ijproxy', 'accio']) for (const h of grade[tool]?.hits ?? []) if (h.file) files.add(h.file)
+  for (const tool of TOOLS) for (const h of grade[tool]?.hits ?? []) if (h.file) files.add(h.file)
 
   if (e.kind === 'text' || e.kind === 'regex') {
     const cand = new Set([...files, ...fileNameCandidates(e, universeList)])
@@ -170,10 +182,12 @@ for (const [qid, rs] of byQ) {
       g.truth = t.truth.size
       g.drifted = scoped.some(f => drifted.has(f))
       g.unreadable = t.unreadable.length
-      for (const tool of ['ijproxy', 'accio']) {
+      for (const tool of TOOLS) {
         if (!g.tools[tool]) continue
         const score = ans => {
-          if (!ans || ans.outcome === 'error' || ans.outcome === 'unsupported') return null
+          if (!ans) return null
+        // A tool that rejects the query or has no form for it answered nothing: a miss, not a gap in the data.
+        if (ans.outcome === 'error' || ans.outcome === 'unsupported') ans = {...ans, hits: [], complete: null}
           const hs = (ans.hits ?? []).filter(h => h.file)
           const outU = hs.filter(h => !universe.has(h.file)).length
           const outS = hs.filter(h => universe.has(h.file) && !inScope(h.file)).length
@@ -203,10 +217,12 @@ for (const [qid, rs] of byQ) {
       : (m => (e.caseRule === 'insensitive' ? f => m(f.toLowerCase()) : m))(globMatcher(explicitGlob(e.caseRule === 'insensitive' ? e.q.toLowerCase() : e.q)))
     const truth = new Set(universeList.filter(f => inScope(f) && test(f)))
     g.truth = truth.size
-    for (const tool of ['ijproxy', 'accio']) {
+    for (const tool of TOOLS) {
       if (!g.tools[tool]) continue
       const score = (ans, cap) => {
-        if (!ans || ans.outcome === 'error' || ans.outcome === 'unsupported') return null
+        if (!ans) return null
+        // A tool that rejects the query or has no form for it answered nothing: a miss, not a gap in the data.
+        if (ans.outcome === 'error' || ans.outcome === 'unsupported') ans = {...ans, hits: [], complete: null}
         const hs = [...new Set((ans.hits ?? []).map(h => h.file).filter(Boolean))]
         const dirs = hs.filter(f => f.endsWith('/'))
         const fs = hs.filter(f => !f.endsWith('/'))
@@ -232,10 +248,12 @@ for (const [qid, rs] of byQ) {
     const decls = symbolTruth(e, [...cand].filter(f => universe.has(f)))
     const allDecls = [...decls].flatMap(([f, d]) => d.map(x => `${f}:${x}`))
     g.truth = allDecls.length
-    for (const tool of ['ijproxy', 'accio']) {
+    for (const tool of TOOLS) {
       if (!g.tools[tool]) continue
       const score = ans => {
-        if (!ans || ans.outcome === 'error' || ans.outcome === 'unsupported') return null
+        if (!ans) return null
+        // A tool that rejects the query or has no form for it answered nothing: a miss, not a gap in the data.
+        if (ans.outcome === 'error' || ans.outcome === 'unsupported') ans = {...ans, hits: [], complete: null}
         const hs = (ans.hits ?? []).filter(h => h.file)
         const flags = hs.map(h => symbolHitTrue(h, decls))
         const covered = new Set()
@@ -254,7 +272,7 @@ for (const [qid, rs] of byQ) {
   // Follow-up hit: the answer holds a file that the agent read or edited after the original search.
   if (e.expectedFiles?.length) {
     g.expected = e.expectedFiles.length
-    for (const tool of ['ijproxy', 'accio']) {
+    for (const tool of TOOLS) {
       if (!g.tools[tool]) continue
       const fl = ans => (ans?.hits ? e.expectedFiles.some(f => ans.hits.some(h => h.file === f)) : null)
       g.tools[tool].followupAsked = fl(asked[tool])
@@ -263,7 +281,7 @@ for (const [qid, rs] of byQ) {
   }
   grades.push(g)
 }
-await Bun.write(join(HERE, 'data/grades.jsonl'), grades.map(g => JSON.stringify(g)).join('\n') + '\n')
+await Bun.write(opts.grades, grades.map(g => JSON.stringify(g)).join('\n') + '\n')
 
 // --- report
 const md = []
@@ -292,19 +310,19 @@ md.push('The IDE stops a search after 10 s and returns what it has: such a run i
 md.push('')
 const speedRows = []
 for (const [k, v] of groupBy(grades, g => `${g.kind}${g.modeChanged ? ' (mode changed)' : ''}`)) {
-  const both = v.filter(g => tl(g, 'ijproxy') && tl(g, 'accio'))
-  const ij = v.filter(g => tl(g, 'ijproxy')).map(g => tl(g, 'ijproxy').ms)
+  const both = v.filter(g => tl(g, OTHER) && tl(g, 'accio'))
+  const ij = v.filter(g => tl(g, OTHER)).map(g => tl(g, OTHER).ms)
   const ac = v.filter(g => tl(g, 'accio')).map(g => tl(g, 'accio').ms)
-  const ratio = both.map(g => tl(g, 'ijproxy').ms / tl(g, 'accio').ms)
+  const ratio = both.map(g => tl(g, OTHER).ms / tl(g, 'accio').ms)
   speedRows.push([k, v.length, fmtMs(median(ij)), fmtMs(quantile(ij, 0.9)), fmtMs(median(ac)), fmtMs(quantile(ac, 0.9)),
-    ratio.length ? `${median(ratio).toFixed(2)}×` : '–', share(v.map(g => tl(g, 'ijproxy')), x => x.timeouts > 0), share(v.map(g => tl(g, 'accio')), x => x.timeouts > 0),
+    ratio.length ? `${median(ratio).toFixed(2)}×` : '–', share(v.map(g => tl(g, OTHER)), x => x.timeouts > 0), share(v.map(g => tl(g, 'accio')), x => x.timeouts > 0),
     share(v.map(g => tl(g, 'accio')), x => x.refresh)])
 }
 md.push(mdTable(['kind', 'queries', 'IDE p50', 'IDE p90', 'accio p50', 'accio p90', 'IDE / accio p50', 'IDE timeout', 'accio timeout', 'accio refresh'], speedRows))
 md.push('')
 md.push('"mode changed": the translation moved the query to the regex mode of the other tool to keep the case rule. Its speed is not the speed of the literal search.')
 h('### Answer size')
-md.push(mdTable(['kind', 'IDE p50 bytes', 'accio p50 bytes'], [...groupBy(grades, 'kind')].map(([k, v]) => [k, fmtBytes(median(v.map(g => tl(g, 'ijproxy')?.bytes))), fmtBytes(median(v.map(g => tl(g, 'accio')?.bytes)))])))
+md.push(mdTable(['kind', 'IDE p50 bytes', 'accio p50 bytes'], [...groupBy(grades, 'kind')].map(([k, v]) => [k, fmtBytes(median(v.map(g => tl(g, OTHER)?.bytes))), fmtBytes(median(v.map(g => tl(g, 'accio')?.bytes)))])))
 md.push('')
 md.push('accio sends snippets, the IDE sends coordinates only. The agent reads the file after an IDE answer.')
 
@@ -316,8 +334,8 @@ const qRows = []
 for (const [k, v] of groupBy(grades.filter(g => g.kind === 'text' || g.kind === 'regex'), g => `${g.kind} from ${g.origin}`)) {
   const gr = v.filter(g => !g.ungraded)
   const m = (tool, pass, f) => p(avg(gr.map(g => tl(g, tool)?.[pass]?.[f])))
-  qRows.push([k, v.length, gr.length, m('ijproxy', 'grade', 'precision'), m('accio', 'grade', 'precision'), m('ijproxy', 'asked', 'recall'), m('accio', 'asked', 'recall'),
-    m('ijproxy', 'grade', 'recall'), m('accio', 'grade', 'recall'), share(gr.map(g => tl(g, 'ijproxy')), x => x.falseComplete), share(gr.map(g => tl(g, 'accio')), x => x.falseComplete)])
+  qRows.push([k, v.length, gr.length, m(OTHER, 'grade', 'precision'), m('accio', 'grade', 'precision'), m(OTHER, 'asked', 'recall'), m('accio', 'asked', 'recall'),
+    m(OTHER, 'grade', 'recall'), m('accio', 'grade', 'recall'), share(gr.map(g => tl(g, OTHER)), x => x.falseComplete), share(gr.map(g => tl(g, 'accio')), x => x.falseComplete)])
 }
 md.push(mdTable(['kind, origin', 'queries', 'graded', 'IDE precision', 'accio precision', 'IDE recall as asked', 'accio recall as asked', 'IDE recall @500', 'accio recall @500', 'IDE false complete', 'accio false complete'], qRows))
 md.push('')
@@ -329,8 +347,8 @@ md.push('')
 md.push(mdTable(['origin', 'queries', 'IDE precision', 'accio precision', 'IDE recall as asked', 'accio recall as asked', 'IDE recall @500', 'accio recall @500', 'IDE out of universe', 'accio directories'],
   [...groupBy(grades.filter(g => g.kind === 'file'), 'origin')].map(([o, v]) => {
     const m = (tool, pass, f) => p(avg(v.map(g => tl(g, tool)?.[pass]?.[f])))
-    return [o, v.length, m('ijproxy', 'grade', 'precision'), m('accio', 'grade', 'precision'), m('ijproxy', 'asked', 'recall'), m('accio', 'asked', 'recall'), m('ijproxy', 'grade', 'recall'), m('accio', 'grade', 'recall'),
-      share(v.map(g => tl(g, 'ijproxy')?.grade), x => x.outOfUniverse > 0), share(v.map(g => tl(g, 'accio')?.grade), x => x.dirs > 0)]
+    return [o, v.length, m(OTHER, 'grade', 'precision'), m('accio', 'grade', 'precision'), m(OTHER, 'asked', 'recall'), m('accio', 'asked', 'recall'), m(OTHER, 'grade', 'recall'), m('accio', 'grade', 'recall'),
+      share(v.map(g => tl(g, OTHER)?.grade), x => x.outOfUniverse > 0), share(v.map(g => tl(g, 'accio')?.grade), x => x.dirs > 0)]
   })))
 
 h('## Quality: symbol search')
@@ -342,7 +360,7 @@ md.push(mdTable(['origin', 'queries', 'IDE top-1', 'accio top-1', 'IDE top-5', '
     const s = (tool, f) => share(v.map(g => tl(g, tool)?.asked).filter(x => x && g0(x)), x => x[f])
     const g0 = () => true
     const m = (tool, pass, f) => p(avg(v.map(g => tl(g, tool)?.[pass]?.[f])))
-    return [o, v.length, s('ijproxy', 'top1'), s('accio', 'top1'), s('ijproxy', 'top5'), s('accio', 'top5'), m('ijproxy', 'asked', 'precision'), m('accio', 'asked', 'precision'), m('ijproxy', 'grade', 'recall'), m('accio', 'grade', 'recall')]
+    return [o, v.length, s(OTHER, 'top1'), s('accio', 'top1'), s(OTHER, 'top5'), s('accio', 'top5'), m(OTHER, 'asked', 'precision'), m('accio', 'asked', 'precision'), m(OTHER, 'grade', 'recall'), m('accio', 'grade', 'recall')]
   })))
 md.push('')
 md.push('The IDE matches identifier fragments: it also returns `FooTest` for `Foo`. Its precision counts them as false.')
@@ -353,14 +371,14 @@ md.push('Two biases: the agent read what the original tool showed, which favours
 md.push('')
 md.push(mdTable(['kind, origin', 'queries', 'IDE as asked', 'accio as asked', 'IDE @500', 'accio @500'],
   [...groupBy(grades.filter(g => g.expected), g => `${g.kind} from ${g.origin}`)].map(([k, v]) => [k, v.length,
-    share(v.map(g => tl(g, 'ijproxy')?.followupAsked), x => x), share(v.map(g => tl(g, 'accio')?.followupAsked), x => x),
-    share(v.map(g => tl(g, 'ijproxy')?.followupGrade), x => x), share(v.map(g => tl(g, 'accio')?.followupGrade), x => x)])))
+    share(v.map(g => tl(g, OTHER)?.followupAsked), x => x), share(v.map(g => tl(g, 'accio')?.followupAsked), x => x),
+    share(v.map(g => tl(g, OTHER)?.followupGrade), x => x), share(v.map(g => tl(g, 'accio')?.followupGrade), x => x)])))
 
 h('## The largest quality gaps')
-const gap = g => (tl(g, 'ijproxy')?.grade?.recall ?? null) != null && (tl(g, 'accio')?.grade?.recall ?? null) != null ? tl(g, 'ijproxy').grade.recall - tl(g, 'accio').grade.recall : null
+const gap = g => (tl(g, OTHER)?.grade?.recall ?? null) != null && (tl(g, 'accio')?.grade?.recall ?? null) != null ? tl(g, OTHER).grade.recall - tl(g, 'accio').grade.recall : null
 const gaps = grades.filter(g => gap(g) != null && gap(g) !== 0)
 const show = g => {
-  const a = tl(g, 'ijproxy')
+  const a = tl(g, OTHER)
   const b = tl(g, 'accio')
   const lines = [`- \`${g.qid}\` ${g.kind} from ${g.origin} ${code(g.q, 100)}${g.scopes?.length ? ` in ${code(g.scopes.join(' '), 70)}` : ''}: truth ${g.truth},` +
     ` IDE ${a.grade.hits} hits recall ${p(a.grade.recall)} (${a.outcome}), accio ${b.grade.hits} hits recall ${p(b.grade.recall)} (${b.outcome})`]
@@ -376,19 +394,19 @@ for (const g of gaps.filter(g => gap(g) > 0).sort((x, y) => gap(y) - gap(x)).sli
 h('## Misses by directory')
 md.push('The first two path segments of the lines (or files) that one tool missed and the other found, in the grading pass.')
 md.push('')
-const missDirs = {ijproxy: new Map(), accio: new Map()}
-for (const g of grades) for (const tool of ['ijproxy', 'accio']) for (const m of tl(g, tool)?.missed ?? []) {
+const missDirs = {[OTHER]: new Map(), accio: new Map()}
+for (const g of grades) for (const tool of TOOLS) for (const m of tl(g, tool)?.missed ?? []) {
   const d = m.split('/').slice(0, 2).join('/')
   missDirs[tool].set(d, (missDirs[tool].get(d) ?? 0) + 1)
 }
 const top = m => [...m].sort((a, b) => b[1] - a[1]).slice(0, 12)
-md.push(mdTable(['IDE missed in', 'count'], top(missDirs.ijproxy)))
+md.push(mdTable(['IDE missed in', 'count'], top(missDirs[OTHER])))
 md.push('')
 md.push(mdTable(['accio missed in', 'count'], top(missDirs.accio)))
 
 h('## Errors and dialect gaps')
 for (const g of grades) {
-  for (const tool of ['ijproxy', 'accio']) {
+  for (const tool of TOOLS) {
     const t = tl(g, tool)
     if (t && (t.outcome === 'error' || t.outcome === 'unsupported')) md.push(`- \`${g.qid}\` ${tool} ${t.outcome}: ${code(g.q, 80)} → ${code(t.error, 200)}`)
   }
@@ -402,5 +420,19 @@ md.push('- `--no-tests` accio queries, `include_external` and `includeExcluded` 
 md.push('- Output flags of accio (`--files`, `-C`, `--source-lines`): the run compares the search, not the presentation.')
 md.push('- Rider (`dotnet/`): Rider did not run, so ij-proxy ran in single-IDE mode.')
 
-await Bun.write(opts.out, md.join('\n') + '\n')
+let text = md.join('\n') + '\n'
+if (OTHER === 'fsp') {
+  // The sentences about the IDE that do not hold for FSP, then the name.
+  const fsp = [
+    ['Both tools run the way the agent runs them: accio as a process, the IDE through ij-proxy stdio.', 'accio runs as a new process per query, the way an agent runs it; FSP answers inside one long-lived stdio session, with no process start.'],
+    ['The IDE stops a search after 10 s and returns what it has: such a run is a timeout, and its time is censored at about 10 s.\n', ''],
+    ['accio sends snippets, the IDE sends coordinates only. The agent reads the file after an IDE answer.', 'accio prints text for an agent; FSP returns JSON with the matched lines for a client to render. The sizes are not comparable.'],
+    ['The IDE matches identifier fragments: it also returns `FooTest` for `Foo`. Its precision counts them as false.', 'Both look up the exact name.'],
+    ['- Rider (`dotnet/`): Rider did not run, so ij-proxy ran in single-IDE mode.\n', ''],
+    ['the IDE gives the start of the declaration with its KDoc and annotations', 'FSP gives the start of the declaration with its annotations, accio the line of the name'],
+  ]
+  for (const [x, y] of fsp) text = text.replace(x, y)
+  text = text.replaceAll('JetBrains MCP (ij-proxy)', 'FSP (fsp-server)').replace(/\bIDE\b/g, 'FSP')
+}
+await Bun.write(opts.out, text)
 console.log(`${grades.length} graded -> ${opts.out}`)

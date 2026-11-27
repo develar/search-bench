@@ -2,7 +2,7 @@
 // Step 4: runs the corpus live on both tools, on the same checkout.
 // Output: data/runs.jsonl (appended per query), data/run-meta.json, data/snapshot/.
 //
-// Usage: bun 4-run.mjs [--max 5] [--kinds text,regex] [--resume] [--reps 3] [--qid q001,q002]
+// Usage: bun 4-run.mjs [--max 5] [--kinds text,regex] [--resume] [--reps 3] [--qid q001,q002] [--tools accio,fsp --fsp <fsp-server>]
 import {mkdirSync, existsSync, readFileSync, appendFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {parseArgs} from 'node:util'
@@ -12,6 +12,8 @@ import {McpStdio} from './lib/mcp-stdio.mjs'
 import {REPO, gitHead, loadUniverse, readRepoFile} from './lib/universe.mjs'
 import {fileNameCandidates} from './lib/candidates.mjs'
 import {accioRefreshNote, parseAccioHeaders} from './lib/accio-cmd.mjs'
+import {LspStdio} from './lib/lsp-stdio.mjs'
+import {fspRequest, fspOutcome} from './lib/fsp.mjs'
 
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
@@ -27,12 +29,19 @@ const {values: opts} = parseArgs({
     'grade-limit': {type: 'string', default: '500'},
     accio: {type: 'string', default: 'accio'},
     proxy: {type: 'string', default: join(REPO, 'community/build/mcp-servers/ij-proxy/dist/ij-mcp-proxy.mjs')},
+    tools: {type: 'string', default: 'ijproxy,accio'},
+    fsp: {type: 'string'},
+    'fsp-data': {type: 'string'},
+    meta: {type: 'string', default: join(HERE, 'data/run-meta.json')},
+    snapshot: {type: 'string', default: join(HERE, 'data/snapshot')},
   },
 })
 const REPS = Number(opts.reps)
 const TIMEOUT = Number(opts.timeout)
 const GRADE_LIMIT = Number(opts['grade-limit'])
-const SNAP = join(HERE, 'data/snapshot')
+const SNAP = opts.snapshot
+const TOOLS = opts.tools.split(',')
+const has = t => TOOLS.includes(t)
 mkdirSync(SNAP, {recursive: true})
 
 let corpus = await readJsonl(opts.corpus)
@@ -160,6 +169,23 @@ async function runAccio(e, {limit, json}) {
   return {...base, outcome: h ? (h.complete === false ? 'cut' : 'ok') : 'unparsed', complete: h?.complete ?? null, quality: h?.quality ?? null, count: h?.count ?? null, hits: undefined}
 }
 
+async function runFsp(srv, e, limit) {
+  const req = fspRequest(e, REPO, limit)
+  if (req.unsupported) return {ms: 0, bytes: 0, outcome: 'unsupported', hits: [], complete: null, error: req.unsupported}
+  const t0 = performance.now()
+  let r
+  try {
+    r = await srv.request(req.method, req.params, TIMEOUT)
+  }
+  catch (err) {
+    if (err.timeout) return {ms: performance.now() - t0, bytes: 0, ...fspOutcome(req, {timeout: true}, [REPO])}
+    throw err
+  }
+  const bytes = Buffer.byteLength(JSON.stringify(r.result ?? r.error ?? null))
+  return {ms: r.ms, bytes, ...fspOutcome(req, r, [REPO]), request: {method: req.method, params: req.params}}
+}
+const toolForm = (tool, e) => (tool === 'fsp' ? !fspRequest(e, REPO, e.limit).unsupported : !!e[tool])
+
 // --- preflight
 const meta = {startedAt: new Date().toISOString(), repo: REPO, head: await gitHead()}
 meta.dirtyFiles = (await spawnText(['git', '-C', REPO, 'status', '--porcelain', '--untracked-files=no'], 60000)).split('\n').filter(Boolean).length
@@ -175,24 +201,52 @@ async function spawnText(cmd, ms) {
 meta.accioStats = (await spawnText([opts.accio, 'stats', '--no-build'], 20000)).slice(0, 4000)
 meta.loadAvgStart = loadavg()
 meta.accioVersion = Bun.spawnSync([opts.accio, '--version']).stdout.toString().trim()
-const mcp = new McpStdio({command: ['bun', opts.proxy], cwd: REPO})
-const init = await mcp.initialize()
-meta.proxy = init.serverInfo
-meta.proxyInstructions = init.instructions
-const ps = await mcp.call('get_project_status', {}, 30000)
-meta.projectStatus = ps.text
-const psData = JSON.parse(ps.text || '{}')
-if (psData.isDumb || psData.scanningInProgress || psData.ready === false) {
-  console.error('the IDE indexes or scans now:', ps.text)
-  process.exit(2)
+meta.tools = TOOLS
+let mcp = null
+let fsp = null
+if (has('ijproxy')) {
+  mcp = new McpStdio({command: ['bun', opts.proxy], cwd: REPO})
+  const init = await mcp.initialize()
+  meta.proxy = init.serverInfo
+  meta.proxyInstructions = init.instructions
+  const ps = await mcp.call('get_project_status', {}, 30000)
+  meta.projectStatus = ps.text
+  const psData = JSON.parse(ps.text || '{}')
+  if (psData.isDumb || psData.scanningInProgress || psData.ready === false) {
+    console.error('the IDE indexes or scans now:', ps.text)
+    process.exit(2)
+  }
+  const probe = await mcp.call('search_file', {q: 'AGENTS.md', limit: 1}, 30000)
+  if (probe.isError) {
+    console.error('the IDE does not answer for this project:', probe.text.slice(0, 300))
+    process.exit(2)
+  }
 }
-const probe = await mcp.call('search_file', {q: 'AGENTS.md', limit: 1}, 30000)
-if (probe.isError) {
-  console.error('the IDE does not answer for this project:', probe.text.slice(0, 300))
-  process.exit(2)
+if (has('fsp')) {
+  if (!opts.fsp || !opts['fsp-data']) throw new Error('--tools fsp needs --fsp <fsp-server> and --fsp-data <FSP_DATA_DIR>')
+  fsp = new LspStdio({command: [opts.fsp], cwd: REPO, env: {FSP_DATA_DIR: opts['fsp-data']}})
+  const t0 = performance.now()
+  const init = await fsp.initialize({searchFolders: [{uri: 'file://' + REPO, name: 'repo'}]})
+  meta.fspServer = init.serverInfo
+  meta.fspVersion = Bun.spawnSync([opts.fsp, '--version']).stdout.toString().trim()
+  meta.fspCapabilities = init.capabilities
+  // Wait for the hot start of the persisted store: the timed runs measure the served index, not a scan.
+  let st
+  for (;;) {
+    st = (await fsp.request('workspace/indexStatus', null, 60000)).result
+    const f = st?.folders?.[0]
+    if (f?.state === 'ready' && (!f.symbolIndex || f.symbolIndex.state === 'ready')) break
+    if (f?.error || performance.now() - t0 > 15 * 60_000) {
+      console.error('the FSP index is not ready:', JSON.stringify(st))
+      process.exit(2)
+    }
+    await Bun.sleep(500)
+  }
+  meta.fspStatus = st
+  meta.fspReadyMs = performance.now() - t0
 }
-await Bun.write(join(HERE, 'data/run-meta.json'), JSON.stringify(meta, null, 2))
-console.log(`HEAD ${meta.head.slice(0, 10)}, dirty ${meta.dirtyFiles}, ${meta.accioVersion}, ${init.instructions}`)
+await Bun.write(opts.meta, JSON.stringify(meta, null, 2))
+console.log(`HEAD ${meta.head.slice(0, 10)}, dirty ${meta.dirtyFiles}, ${meta.accioVersion}, ${meta.proxyInstructions ?? ''} ${meta.fspVersion ?? ''}`)
 console.log(`queries ${corpus.length}, reps ${REPS}`)
 
 const universe = await loadUniverse()
@@ -201,28 +255,29 @@ const write = rec => appendFileSync(opts.out, JSON.stringify(rec) + '\n')
 let qi = 0
 for (const e of corpus) {
   qi++
-  const both = e.ijproxy && e.accio
   const tStart = performance.now()
   const summary = {}
   // Timed passes at the limit the agent asked for: one warm-up, then REPS.
   for (let rep = 0; rep <= REPS; rep++) {
-    const order = (rep + qi) % 2 === 0 ? ['ijproxy', 'accio'] : ['accio', 'ijproxy']
+    const order = (rep + qi) % 2 === 0 ? TOOLS : [...TOOLS].reverse()
     for (const tool of order) {
-      if (!e[tool]) continue
-      const r = tool === 'ijproxy' ? await runIj(mcp, e, e.limit) : await runAccio(e, {limit: e.limit, json: false})
+      if (!toolForm(tool, e)) continue
+      const r = tool === 'ijproxy' ? await runIj(mcp, e, e.limit) : tool === 'fsp' ? await runFsp(fsp, e, e.limit) : await runAccio(e, {limit: e.limit, json: false})
       const pass = rep === 0 ? 'warmup' : 'timed'
-      const keepHits = tool === 'ijproxy' && rep === 1
+      const keepHits = tool !== 'accio' && rep === 1
       write({qid: e.qid, tool, pass, rep, ...r, hits: keepHits ? r.hits : undefined, nHits: r.hits?.length ?? r.count ?? null})
       if (pass === 'timed') (summary[tool] ??= []).push(r.ms)
       if (keepHits) write({qid: e.qid, tool, pass: 'asked', ...r})
     }
   }
   // The "as asked" hits of accio: one untimed JSON run at the original limit.
-  if (e.accio) write({qid: e.qid, tool: 'accio', pass: 'asked', ...(await runAccio(e, {limit: e.limit, json: true}))})
+  if (has('accio') && e.accio) write({qid: e.qid, tool: 'accio', pass: 'asked', ...(await runAccio(e, {limit: e.limit, json: true}))})
   // The grading pass: limit 500, untimed.
   const grade = {}
-  if (e.ijproxy) write({qid: e.qid, tool: 'ijproxy', pass: 'grade', ...(grade.ijproxy = await runIj(mcp, e, GRADE_LIMIT))})
-  if (e.accio) write({qid: e.qid, tool: 'accio', pass: 'grade', ...(grade.accio = await runAccio(e, {limit: GRADE_LIMIT, json: true}))})
+  if (has('ijproxy') && e.ijproxy) write({qid: e.qid, tool: 'ijproxy', pass: 'grade', ...(grade.ijproxy = await runIj(mcp, e, GRADE_LIMIT))})
+  // A query FSP has no request for is still recorded: an `unsupported` answer, graded as a miss.
+  if (has('fsp') && ['text', 'regex', 'file', 'symbol'].includes(e.kind)) write({qid: e.qid, tool: 'fsp', pass: 'grade', ...(grade.fsp = await runFsp(fsp, e, GRADE_LIMIT))})
+  if (has('accio') && e.accio) write({qid: e.qid, tool: 'accio', pass: 'grade', ...(grade.accio = await runAccio(e, {limit: GRADE_LIMIT, json: true}))})
   // Snapshot the files the grader reads.
   if (e.kind !== 'file') {
     const files = new Set(fileNameCandidates(e, universe))
@@ -231,7 +286,7 @@ for (const e of corpus) {
   }
   write({qid: e.qid, pass: 'done', ms: performance.now() - tStart, load: loadavg()[0]})
   const med = v => (v ? v.sort((a, b) => a - b)[Math.floor(v.length / 2)].toFixed(0) : '–')
-  console.log(`${e.qid} load ${loadavg()[0].toFixed(0).padStart(3)} ${e.kind.padEnd(10)} ${e.origin.padEnd(7)} ij ${med(summary.ijproxy).padStart(6)} ms ${String(grade.ijproxy?.outcome ?? '–').padEnd(11)} accio ${med(summary.accio).padStart(6)} ms ${String(grade.accio?.outcome ?? '–').padEnd(11)} ${JSON.stringify(e.q).slice(0, 60)}`)
+  console.log(`${e.qid} load ${loadavg()[0].toFixed(0).padStart(3)} ${e.kind.padEnd(10)} ${e.origin.padEnd(7)} ${TOOLS.map(t => `${t} ${med(summary[t]).padStart(6)} ms ${String(grade[t]?.outcome ?? '–').padEnd(11)} ${String(grade[t]?.hits?.length ?? '').padStart(3)}`).join(' ')} ${JSON.stringify(e.q).slice(0, 60)}`)
   if (qi % 10 === 0) await Bun.write(snapIndexFile, JSON.stringify(snapIndex))
 }
 await Bun.write(snapIndexFile, JSON.stringify(snapIndex))
@@ -246,6 +301,7 @@ for (const [file, hash] of Object.entries(snapIndex)) {
 meta.finishedAt = new Date().toISOString()
 meta.headAtEnd = await gitHead()
 meta.drifted = drifted
-await Bun.write(join(HERE, 'data/run-meta.json'), JSON.stringify(meta, null, 2))
+await Bun.write(opts.meta, JSON.stringify(meta, null, 2))
 console.log(`done; drifted files ${drifted.length}; HEAD at end ${meta.headAtEnd.slice(0, 10)}`)
-mcp.close()
+mcp?.close()
+await fsp?.shutdown()
