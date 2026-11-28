@@ -149,8 +149,8 @@ const ROWS = {
       {label: 'Restart, nothing changed', a: B['accio-noop'].wallMs / 1000, f: readyMs(B['fsp-hot']) / 1000, fmt: fsec, better: 'lower', says: 'a faster restart'},
     ]},
     {group: 'Add a worktree', rows: [
-      {label: 'Until it is served', a: B['accio-second'].wallMs / 1000, f: readyMs(B['fsp-second']) / 1000, fmt: fsec, better: 'lower', note: 'FSP seeded from the first worktree (copyOf)'},
-      {label: 'Disk it adds', a: B['accio-second'].homeBytes - B['accio-noop'].homeBytes, f: B['fsp-second'].dataDirBytes - B['fsp-hot'].dataDirBytes, fmt: fbytes, better: 'lower'},
+      {label: 'Until it is served', says: 'a faster second worktree', a: B['accio-second'].wallMs / 1000, f: readyMs(B['fsp-second']) / 1000, fmt: fsec, better: 'lower', note: 'FSP seeded from the first worktree (copyOf)'},
+      {label: 'Disk it adds', a: Math.max(0, B['accio-second'].homeBytes - B['accio-noop'].homeBytes), f: Math.max(0, B['fsp-second'].dataDirBytes - B['fsp-hot'].dataDirBytes), fmt: fbytes, better: 'lower', note: 'a home that shrinks (shared files) adds nothing'},
       {label: 'Memory, two worktrees open', a: B['accio-resident'].two.rssKb * 1024, f: B['fsp-resident'].two.rssKb * 1024, fmt: fbytes, better: 'lower', note: 'accio: one watcher each; FSP: one server'},
     ]},
     ...(B['accio-cold-nolibs'] ? [{group: 'Build the checkout alone (accio without libraries)', rows: [
@@ -160,8 +160,8 @@ const ROWS = {
     ]}] : []),
   ],
   speed: [
-    {group: 'Answer a search (median)', rows: speed.map(s => ({label: KIND[s.k], title: `${KIND[s.k]} search, median`, a: s.accio.p50, f: s.fsp.p50, fmt: fms, better: 'lower', says: `faster ${KIND[s.k].toLowerCase()} search`, note: s.k === 'text' ? 'accio as an agent runs it: a process per query' : null}))},
-    ...(hasServe ? [{group: 'Answer a search, server to server (median)', rows: serveSpeed.map(s => ({label: `${KIND[s.k]}, accio serve`, a: s.serve.p50, f: s.fsp.p50, fmt: fms, better: 'lower', note: s.k === 'text' ? 'one accio serve process, as FSP is one server' : null}))
+    {group: 'Answer a search (median)', rows: speed.map(s => ({label: KIND[s.k], title: `${KIND[s.k]} search, median`, a: s.accio.p50, f: s.fsp.p50, fmt: fms, better: 'lower', says: hasServe ? null : `faster ${KIND[s.k].toLowerCase()} search`, note: s.k === 'text' ? 'accio as an agent runs it: a process per query' : null}))},
+    ...(hasServe ? [{group: 'Answer a search, server to server (median)', rows: serveSpeed.map(s => ({label: `${KIND[s.k]}, accio serve`, title: `${KIND[s.k]} search, median`, a: s.serve.p50, f: s.fsp.p50, fmt: fms, better: 'lower', says: `faster ${KIND[s.k].toLowerCase()} search server to server`, note: s.k === 'text' ? 'one accio serve process, as FSP is one server' : null}))
       .concat(B['accio-serve-resident'] ? [{label: 'Memory, two worktrees, accio serve', a: B['accio-serve-resident'].two.rssKb * 1024, f: B['fsp-resident'].two.rssKb * 1024, fmt: fbytes, better: 'lower'}] : [])}] : []),
   ],
   answers: [
@@ -174,21 +174,51 @@ const ROWS = {
   ],
 }
 const rowOf = label => Object.values(ROWS).flatMap(gs => gs.flatMap(g => g.rows)).find(r => r.label === label)
-// The Summary: one or two measures of each tab, each tool's leads among them.
+// When files change (step 12): the time from a write to the first right text answer, the accio CLI against FSP's
+// server polled as a client would without a high water mark; then the checkout moved, until a file only the old tree
+// has is found. A probe still wrong at the end of the wait shows as stale at the wait.
+const FRESH_ROWS = (() => {
+  if (!fresh) return []
+  const probe = (scenario, tool) => {
+    const ps = fresh.runs.find(r => r.scenario === scenario && r.tool === tool)?.probes
+    return ps?.find(p => p.kind === 'text') ?? ps?.[0]
+  }
+  const ms = p => (p == null ? null : p.stale || p.correctAtMs == null ? fresh.waitMs : Math.min(p.correctAtMs, fresh.waitMs))
+  const isStale = p => p != null && (p.stale || p.correctAtMs == null || p.correctAtMs > fresh.waitMs)
+  const stale = (pa, pf) => ({staleA: isStale(pa), staleF: isStale(pf)})
+  const fmtF = v => (v >= fresh.waitMs ? `stale after ${fms(fresh.waitMs)}` : fms(v))
+  const NAME = {edit: 'A function added to a file', add: 'A new file', delete: 'A file deleted'}
+  const rows = Object.entries(NAME).map(([sc, label]) => ({label: `${label}: until text search is right`, title: label, a: ms(probe(sc, 'accio')), f: ms(probe(sc, 'fsp')), ...stale(probe(sc, 'accio'), probe(sc, 'fsp')), fmt: fmtF, better: 'lower'}))
+  const move = t => fresh.runs.find(r => r.scenario === 'move' && r.tool === t)?.legs?.[0]?.probes?.[0]
+  if (fresh.move) rows.push({label: 'Checkout moved: until an old file is found', title: `Checkout moved ${fresh.move.spec}`, note: `${num(fresh.move.changedFiles)} files change`, a: ms(move('accio')), f: ms(move('fsp')), ...stale(move('accio'), move('fsp')), fmt: v => (v >= fresh.waitMs ? 'stale' : fsec(v / 1000)), better: 'lower', says: 'a faster answer after a checkout move'})
+  return rows.filter(r => r.a != null && r.f != null)
+})()
+if (FRESH_ROWS.length) ROWS.build.push({group: 'When files change', rows: FRESH_ROWS})
+// Declarations in libraries (step 13): FSP indexes the search folders, so its count is what it found in the checkout's
+// libraries: none.
+const LIB_ROW = libProbes ? {label: 'Library declarations found', a: libProbes.probes.filter(p => p.accio.first).length, f: 0, fmt: v => `${v} of ${libProbes.probes.length}`, better: 'higher', max: libProbes.probes.length,
+  says: 'search in the libraries of the build', note: `names agents asked about, declared in the ${accioLibs.toLocaleString('en-US')} libraries`} : null
+if (LIB_ROW) ROWS.answers.push({group: 'Libraries', rows: [LIB_ROW]})
+// The Summary: the measures a reader needs, each tool's leads among them; the sections below hold the rest.
 const SUMMARY = [
   {group: 'Index on disk', href: '#disk', rows: [SAME_ROW ?? WHOLE]},
-  {group: 'Build and update', href: '#build', rows: ['Cold build', 'Peak memory while building', 'Restart, nothing changed'].map(rowOf)},
-  {group: 'Speed', href: '#speed', rows: ['Text', 'Symbol'].map(rowOf)},
-  {group: 'Answers', href: '#answers', rows: ['Text and regex recall', 'Declarations outside code found'].map(rowOf)},
+  {group: 'Build the index', href: '#build', rows: ['Cold build', 'Peak memory while building', 'Restart, nothing changed'].map(rowOf)},
+  {group: 'Add a worktree', href: '#build', rows: ['Until it is served', 'Disk it adds'].map(rowOf)},
+  ...(FRESH_ROWS.length ? [{group: 'When files change', href: '#fresh', rows: FRESH_ROWS}] : []),
+  {group: 'Speed as an agent runs it: a process per query', href: '#speed', rows: ['Text', 'Symbol'].map(rowOf)},
+  ...(hasServe ? [{group: 'Speed server to server: one accio serve process', href: '#speed', rows: ['Text, accio serve', 'Symbol, accio serve'].map(rowOf)}] : []),
+  {group: 'Answers', href: '#answers', rows: ['Text and regex recall', 'Declarations outside code found', ...(LIB_ROW ? ['Library declarations found'] : [])].map(rowOf)},
 ]
 
-// Who leads a row, by how much: null when even (2% of the larger value, half a point of a share).
+// Who leads a row, by how much: null when even (5% of the larger value, half a point of a share).
 function lead(r) {
   if (r.neutral) return null
+  // A tool still wrong at the end of the wait has no time to divide by: the other leads, by that.
+  if (r.staleA || r.staleF) return r.staleA && r.staleF ? null : {win: r.staleA ? 'fsp' : 'accio', by: `${r.staleA ? 'accio' : 'FSP'} stale`}
   const max = r.max ?? Math.max(r.a, r.f)
-  if (Math.abs(r.a - r.f) <= (r.max ? 0.005 * r.max : 0.02 * max)) return null
+  if (Math.abs(r.a - r.f) <= (r.max ? 0.005 * r.max : 0.05 * max)) return null
   const win = (r.better === 'lower') === (r.a < r.f) ? 'accio' : 'fsp'
-  const by = r.better === 'lower' ? fx(ratio(r.a, r.f)) : r.max === 1 ? `+${Math.round(100 * Math.abs(r.a - r.f))} pt` : `+${Math.abs(r.a - r.f)}`
+  const by = r.better === 'lower' ? (Math.min(r.a, r.f) > 0 ? fx(ratio(r.a, r.f)) : `${r.fmt(Math.abs(r.a - r.f))} less`) : r.max === 1 ? `+${Math.round(100 * Math.abs(r.a - r.f))} pt` : `+${Math.abs(r.a - r.f)}`
   return {win, by}
 }
 // The lede: each tool's leads among the Summary's rows, in the words of each row.
@@ -310,7 +340,16 @@ function diskDetail() {
 }
 
 // --- speed: one lane per tool per kind, log scale, medians labeled
-function strip() {
+// The speed of one form of accio against FSP, kind by kind: the queries both answered, medians and p90.
+const speedOf = tool => kinds.map(k => {
+  const v = grades.filter(g => g.kind === k && answered(tl(g, tool)) && answered(tl(g, 'fsp')))
+  const a = v.map(g => tl(g, tool).ms)
+  const f = v.map(g => tl(g, 'fsp').ms)
+  return {k, n: v.length, v, accio: {p50: median(a), p90: quantile(a, 0.9)}, fsp: {p50: median(f), p90: quantile(f, 0.9)}}
+})
+const FORM = {accio: 'accio CLI', 'accio-serve': 'accio serve'}
+function strip(tool = 'accio') {
+  const speed = speedOf(tool)
   const W = 820, left = 92, right = 20, laneH = 26, gap = 22, top = 26
   const lo = 1, hi = 10000
   const x = v => left + ((Math.log10(Math.min(Math.max(v, lo), hi)) - Math.log10(lo)) / (Math.log10(hi) - Math.log10(lo))) * (W - left - right)
@@ -325,17 +364,18 @@ function strip() {
     for (const [j, t] of ['accio', 'fsp'].entries()) {
       const y = gy + j * laneH + laneH / 2
       out.push(`<line x1="${left}" x2="${W - right}" y1="${y}" y2="${y}" class="lane-rule"/>`)
-      const key = `${s.k}-${t}`
-      DATA.lanes[key] = s.v.map(g => [Math.round(x(tl(g, t).ms) * 10) / 10, g.qid, fms(tl(g, t).ms)])
-      out.push(`<g class="lane-dots" data-lane="${key}" data-y="${y}" data-t="${t}"></g>`)
+      const src = t === 'accio' ? tool : 'fsp'
+      const key = `${tool}-${s.k}-${t}`
+      DATA.lanes[key] = s.v.map(g => [Math.round(x(tl(g, src).ms) * 10) / 10, g.qid, fms(tl(g, src).ms)])
+      out.push(`<g class="lane-dots" data-lane="${key}" data-y="${y}" data-t="${t}" data-name="${esc(t === 'accio' ? FORM[tool] : 'FSP')}"></g>`)
       const m = s[t].p50
       out.push(`<line x1="${x(m)}" x2="${x(m)}" y1="${y - 10}" y2="${y + 10}" class="med"/><text x="${x(m) + 6}" y="${y - 6}" class="medv">${fms(m)}</text>`)
     }
-    out.push(`<text x="${left - 10}" y="${gy + laneH / 2 + 4}" class="lane" text-anchor="end">accio</text><text x="${left - 10}" y="${gy + laneH * 1.5 + 4}" class="lane" text-anchor="end">FSP</text>`)
+    out.push(`<text x="${left - 10}" y="${gy + laneH / 2 + 4}" class="lane" text-anchor="end">${tool === 'accio' ? 'accio' : 'serve'}</text><text x="${left - 10}" y="${gy + laneH * 1.5 + 4}" class="lane" text-anchor="end">FSP</text>`)
   })
-  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Time of every query by kind, accio and FSP, log scale">${out.join('')}</svg>`
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="${esc(`Time of every query by kind, ${FORM[tool]} and FSP, log scale`)}">${out.join('')}</svg>`
 }
-const speedTable = () => `<table><thead><tr><th>Kind</th><th class="r">Queries</th><th class="r">accio p50</th><th class="r">accio p90</th><th class="r">FSP p50</th><th class="r">FSP p90</th></tr></thead><tbody>${speed.map(s => `<tr><th scope="row">${KIND[s.k]}</th><td class="r">${s.n}</td><td class="r">${fms(s.accio.p50)}</td><td class="r">${fms(s.accio.p90)}</td><td class="r">${fms(s.fsp.p50)}</td><td class="r">${fms(s.fsp.p90)}</td></tr>`).join('')}</tbody></table>`
+const speedTable = (tool = 'accio', speed = speedOf(tool)) => `<table><thead><tr><th>Kind</th><th class="r">Queries</th><th class="r">${FORM[tool]} p50</th><th class="r">${FORM[tool]} p90</th><th class="r">FSP p50</th><th class="r">FSP p90</th></tr></thead><tbody>${speed.map(s => `<tr><th scope="row">${KIND[s.k]}</th><td class="r">${s.n}</td><td class="r">${fms(s.accio.p50)}</td><td class="r">${fms(s.accio.p90)}</td><td class="r">${fms(s.fsp.p50)}</td><td class="r">${fms(s.fsp.p90)}</td></tr>`).join('')}</tbody></table>`
 
 // --- which queries each tool answered in full: one cell per query
 function cellState(g, t) {
@@ -536,7 +576,18 @@ const gapList = (list, t) => list.map(g => {
 const fspPartial = grades.filter(g => tl(g, 'fsp')?.outcome === 'partial')
 
 const R = reach()
-const TABS = [['summary', 'Summary'], ['disk', 'Index on disk'], ['build', 'Build and update'], ['speed', 'Speed'], ['answers', 'Answers'], ['beyond', 'Beyond FSP'], ['method', 'Method']]
+const TOC = [['summary', 'Summary'], ['disk', 'Index on disk'], ['build', 'Build and update'], ['speed', 'Speed'], ['answers', 'Answers'], ['beyond', 'Beyond FSP'], ['details', 'Details']]
+// Tabs inside a section, for what is deep or would mix two things on one chart: links to #<id>-<panel>; without the
+// script every panel shows. A hash that names a panel, or anything inside one, selects it.
+function tabset(id, panels, ids = panels.map((_, i) => String(i + 1))) {
+  return `<div class="tabset" data-tabset="${id}"><div class="tabs" role="tablist">${panels.map(([name], i) => `<a role="tab" href="#${id}-${ids[i]}" aria-controls="${id}-${ids[i]}" aria-selected="${i === 0}" tabindex="${i ? -1 : 0}">${esc(name)}</a>`).join('')}</div>
+    ${panels.map(([, body], i) => `<div class="tp" role="tabpanel" id="${id}-${ids[i]}"${i ? ' hidden' : ''}>${body}</div>`).join('')}</div>`
+}
+// What else accio answers, for the Summary: the question, the command, its time on this checkout.
+function capsBrief() {
+  const CMD = {references: 'references', implementations: 'implementations', trace: 'trace', impact: 'impact', tests: 'tests', context: 'context', unused: 'unused', modules: 'modules', diff: 'diff', ref: '--ref REV'}
+  return `<ul class="brief">${caps.rows.filter(r => !r.missing).map(r => `<li><span>${esc(r.asks)}</span><code>accio ${esc(CMD[r.kind])}</code><span class="r">${fms(r.ms)}</span></li>`).join('')}</ul>`
+}
 const loadNote = loadP50 > 8 ? `<p class="warn"><b>Measured on a busy laptop.</b> Other work kept the load average near ${loadP50.toFixed(0)} while the queries ran and 30–75 during the builds. Both tools ran under the same load and in alternating order, so the comparison holds; absolute times on a quiet machine are lower.</p>` : ''
 
 const html = `<!doctype html>
@@ -674,20 +725,32 @@ details[open] > summary { border-bottom: 1px solid var(--soft); margin-bottom: 8
 tr.sum th, tr.sum td { font-weight: 600; border-top: 1px solid var(--line) }
 details > .tw { border: 0; margin: 0 -16px 8px } details ul { margin: 4px 0 16px; padding-left: 20px; display: grid; gap: 8px; font-size: 14px; color: var(--fg2) }
 
-/* Tabs: links to #name, one panel shown; without the script every panel shows and the links jump to it. */
-.panel { display: grid; gap: 40px; padding-top: 8px; min-width: 0; scroll-margin-top: 56px }
-.panel:focus { outline: none }
-.js .panel[hidden] { display: none }
-.tabs { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); margin-inline: -16px; padding-inline: 16px; border-bottom: 1px solid var(--line);
-  display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch }
-.tabs::-webkit-scrollbar { display: none }
-.tabs a { flex: none; padding: 12px 10px 10px; font-size: 14px; font-weight: 500; color: var(--fg2); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; outline-offset: -2px }
-.tabs a:hover { color: var(--fg) }
-.tabs a[aria-selected="true"] { color: var(--fg); font-weight: 600; border-bottom-color: var(--fg) }
+/* One long page: a sticky row of section links (the current one marked as you scroll), each section in turn. */
+.sec { display: grid; gap: 32px; min-width: 0; scroll-margin-top: 56px; padding-top: 24px }
+.sec + .sec { border-top: 1px solid var(--line); padding-top: 40px }
+.sec > h2 { font-size: 24px }
+[id] { scroll-margin-top: 60px }
+.toc, .tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch }
+.toc::-webkit-scrollbar, .tabs::-webkit-scrollbar { display: none }
+.toc { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); margin-inline: -16px; padding-inline: 16px; border-bottom: 1px solid var(--line) }
+.toc a, .tabs a { flex: none; padding: 12px 10px 10px; font-size: 14px; font-weight: 500; color: var(--fg2); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; outline-offset: -2px }
+.toc a:hover, .tabs a:hover { color: var(--fg) }
+.toc a[aria-current="true"], .tabs a[aria-selected="true"] { color: var(--fg); font-weight: 600; border-bottom-color: var(--fg) }
+/* Tabs inside a section: a deep or a second view of the same data; without the script every panel shows. */
+.tabset { display: grid; gap: 14px; min-width: 0 }
+.tabset .tabs { border-bottom: 1px solid var(--line) }
+.tabset .tabs a { padding: 8px 10px 7px; font-size: 13.5px }
+.tp { display: grid; gap: 14px; min-width: 0 }
+.js .tp[hidden] { display: none }
+ul.brief { list-style: none; margin: 4px 0 0; padding: 12px 0 0; border-top: 1px solid var(--line); display: grid; gap: 6px; font-size: 13.5px }
+ul.brief li { display: grid; grid-template-columns: minmax(0, 1fr) auto 70px; gap: 12px; align-items: baseline; color: var(--fg2) }
+ul.brief code { background: none; padding: 0; color: var(--fg) }
+ul.brief .r { text-align: right; font-variant-numeric: tabular-nums }
+@media (max-width: 600px) { ul.brief li { grid-template-columns: minmax(0, 1fr) auto; } ul.brief li span:first-child { grid-column: 1 / -1 } }
 tr.grp a { text-decoration: none } tr.grp a:hover { color: var(--fg) }
 .lede b { color: var(--fg); font-weight: 600 }
 .method ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; font-size: 14px; color: var(--fg2) }
-@media print { .js .panel[hidden] { display: grid } .tabs { display: none } }
+@media print { .js .tp[hidden] { display: grid } .toc, .tabs { display: none } }
 /* A phone: the row's name and its chip share a line, the bars take the next one. */
 @media (max-width: 600px) {
   .score { overflow-x: visible }
@@ -798,14 +861,14 @@ a.s { cursor: pointer }
   <div class="facts"><span>checkout <b>${esc(meta.head?.slice(0, 10))}</b> · ${num(UNIVERSE)} files${SRC ? ` · ${fbytes(SRC.bytes)}` : ''}</span><span><b>${esc(meta.accioVersion)}</b></span><span><b>${esc(meta.fspVersion)}</b></span>${meta.machine ? `<span>${esc(meta.machine.cpu)}, ${meta.machine.cores} cores, ${meta.machine.memGib} GiB</span>` : ''}<span>${esc(meta.startedAt?.slice(0, 10))}</span>${loadNote ? '<span><a href="#method">measured on a busy machine</a></span>' : ''}</div>
 </header>
 
-<nav class="tabs" role="tablist" aria-label="Sections of the report">
-  ${TABS.map(([id, name], i) => `<a role="tab" id="tab-${id}" href="#${id}" aria-controls="${id}" aria-selected="${i === 0}">${esc(name)}</a>`).join('')}
+<nav class="toc" aria-label="Sections of the report">
+  ${TOC.map(([id, name]) => `<a href="#${id}">${esc(name)}</a>`).join('')}
 </nav>
 
-<div class="panel" role="tabpanel" id="summary" aria-labelledby="tab-summary" tabindex="-1">
+<div class="sec" id="summary">
   <section>
     <h2>Where each one is ahead</h2>
-    <p class="note">One or two measures from each section, both tools on the row’s scale; a heading opens its section.</p>
+    <p class="note">The measures that answer the question, both tools on each row’s scale; a heading leads to its section below.</p>
     ${scoreRows(SUMMARY, {head: 'Ahead'})}
   </section>
   ${hasParts ? `<section>
@@ -819,142 +882,163 @@ a.s { cursor: pointer }
   </section>` : ''}
   <section>
     <h2>${pct(noRequest / cov.total)} of what agents ask has no FSP request</h2>
-    <p class="note">${num(cov.total)} accio calls by coding agents in ${num(cov.sessions)} sessions in this repository, ${esc(cov.from.slice(0, 10))} to ${esc(cov.to.slice(0, 10))}: uses, subtypes, call paths, tests and change context.</p>
+    <p class="note">${num(cov.total)} accio calls by coding agents in ${num(cov.sessions)} sessions in this repository, ${esc(cov.from.slice(0, 10))} to ${esc(cov.to.slice(0, 10))}: uses, subtypes, call paths, tests and change context.${caps ? ' Below, what accio answers that FSP has no request for, timed on this checkout.' : ''}</p>
     <div class="card">
       <div class="legend"><span><span class="key k-both"></span>both tools have a request</span><span><span class="key k-accio"></span>only accio</span></div>
       ${reachBlocks()}
+      ${caps ? capsBrief() : ''}
       <a class="more" href="#beyond">What else accio answers<span aria-hidden="true"> →</span></a>
     </div>
   </section>
 </div>
 
-<div class="panel" role="tabpanel" id="disk" aria-labelledby="tab-disk" tabindex="-1" hidden>
+<div class="sec" id="disk">
   <section>
     <h2>Index on disk</h2>
     <p class="note">${hasParts ? 'The two indexes do not hold the same things, so their totals are not a comparison. The first three rows measure the part of accio’s index that does FSP’s job against the whole of FSP’s: in bytes, against the source, and per file.' : 'This run recorded no parts of the indexes: the totals only.'}</p>
     ${scoreRows(ROWS.disk)}
   </section>
   ${hasParts ? `<section>
-    <h2>Where the bytes go</h2>
-    <p class="note">Each line is a block of the chart on the Summary, at its place on the same scale. Open one for its tables.</p>
+    <h3>Where the bytes go</h3>
+    <p class="note">Each line is a block of the chart in the Summary, at its place on the same scale. Open one for its tables.</p>
     <div class="legend"><span><span class="key k-accio"></span>accio, the same job as FSP</span><span><span class="key k-more"></span>accio, what only it keeps</span><span><span class="key k-fsp"></span>FSP</span></div>
     ${diskDetail()}
     <p class="note">A part is the tables of <code>accio stats --sizes</code> that serve it, scaled to the bytes on disk; a table the searches FSP also runs read counts as the same job, and so do the token tables, the store and the payloads’ root structs. ${split ? '' : 'This accio has no <code>stats --sizes</code>: its checkout records, code graph included, count as the same job. '}The source is the ${num(SRC.files)} tracked files of the checkout, ${fbytes(SRC.bytes)}; the libraries are no share of it. A file hard-linked between homes counts once, as <code>du</code> counts it.</p>
   </section>` : ''}
 </div>
 
-<div class="panel" role="tabpanel" id="build" aria-labelledby="tab-build" tabindex="-1" hidden>
+<div class="sec" id="build">
   <section>
     <h2>Build and update</h2>
     <p class="note">Each phase ran alone. accio’s build covers more: the checkout plus the sources and class files of ${accioLibs.toLocaleString('en-US')} libraries the project uses (about ${num(libFiles)} files more; ${num(accioFiles)} in all against FSP’s ${num(fspFiles)}).</p>
     ${scoreRows(ROWS.build)}
   </section>
-  ${freshSection()}
+  <div id="fresh">${freshSection().replace(/<h2>/g, '<h3>').replace(/<\/h2>/g, '</h3>')}</div>
 </div>
 
-<div class="panel" role="tabpanel" id="speed" aria-labelledby="tab-speed" tabindex="-1" hidden>
+<div class="sec" id="speed">
   <section>
     <h2>Speed</h2>
-    <p class="note">A search time for accio as an agent runs it includes starting its process (${floor ? fms(floor.p50) : '–'} for a bare <code>accio --version</code>); FSP answers inside a running server${hasServe ? ', and so does <code>accio serve</code>' : ''}.</p>
+    <p class="note">accio ran in two forms, kept apart on every row and chart: the CLI as an agent runs it, a process per query, whose time includes starting the process (${floor ? fms(floor.p50) : '–'} for a bare <code>accio --version</code>)${hasServe ? '; and one <code>accio serve</code> process answering every query, a server as FSP is' : ''}.</p>
     ${scoreRows(ROWS.speed)}
   </section>
   <section>
-    <h2>How fast each query was answered</h2>
+    <h3>How fast each query was answered</h3>
     <p class="note">Every dot is one of the agents’ queries: the median of ${REPS} runs after a warm-up, at the limit the agent asked for. The black tick is the median of the kind. Hover a dot for the query.</p>
-    <div class="legend"><span><span class="key k-accio"></span>accio</span><span><span class="key k-fsp"></span>FSP</span></div>
-    <div class="tw">${strip()}</div>
-    <details><summary>Show the numbers</summary><div class="tw">${speedTable()}</div></details>
+    ${hasServe ? tabset('speed-forms', [
+      ['As an agent runs it (CLI)', `<div class="legend"><span><span class="key k-accio"></span>accio CLI, a process per query</span><span><span class="key k-fsp"></span>FSP</span></div><div class="tw">${strip('accio')}</div>`],
+      ['Server to server (accio serve)', `<div class="legend"><span><span class="key k-accio"></span>accio serve, one process</span><span><span class="key k-fsp"></span>FSP</span></div><div class="tw">${strip('accio-serve')}</div>`],
+    ], ['cli', 'serve']) : `<div class="legend"><span><span class="key k-accio"></span>accio CLI, a process per query</span><span><span class="key k-fsp"></span>FSP</span></div><div class="tw">${strip('accio')}</div>`}
   </section>
 </div>
 
-<div class="panel" role="tabpanel" id="answers" aria-labelledby="tab-answers" tabindex="-1" hidden>
+<div class="sec" id="answers">
   <section>
     <h2>Answers</h2>
     ${scoreRows(ROWS.answers)}
   </section>
   <section>
-    <h2>Which queries each answered in full</h2>
-    <p class="note">One square per query, graded against every line or file that truly matches. accio missed lines only under OpenSpec’s archive, which it leaves out on purpose. FSP could not run ${failed('fsp').length} queries; the list below says why for each.</p>
+    <h3>Which queries each answered in full</h3>
+    <p class="note">One square per query, graded against every line or file that truly matches. accio missed lines only under OpenSpec’s archive, which it leaves out on purpose. FSP could not run ${failed('fsp').length} queries; <a href="#details-gaps">Details</a> says why for each.</p>
   <div class="legend"><span><span class="cell full"></span>every match found</span><span><span class="cell part"></span>some matches missed</span><span><span class="cell fail"></span>could not run</span><span><span class="cell empty"></span>nothing to find</span><span>filled in the tool’s color</span></div>
   <div class="cells-wrap">${cells()}</div>
-  <div class="cols">
-    <div><h3>accio missed matches</h3><ul class="gaps">${gapList(archiveMiss, 'accio')}</ul><p class="note">accio leaves <code>openspec/changes/archive/</code> out unless the scope names it (decision 2026-11-10-openspec-archive-is-history), yet answers <code>complete</code>. Filed as <a href="https://github.com/JetBrains/accio/issues/1312">accio#1312</a>.</p></div>
-    <div><h3>FSP could not run</h3><ul class="gaps">${gapList(failed('fsp'), 'fsp')}</ul><p class="note">Sent as the agent wrote them; nothing was worked around on the client.</p></div>
-  </div>
   </section>
   <section>
-    <h2>Names declared outside source code</h2>
+    <h3>Names declared outside source code</h3>
     <p class="note">Agents here also look up registry keys, plugin extension points and actions, Starlark functions and Bazel targets. accio reads <code>registry.properties</code>, plugin descriptors and BUILD files as the platform and Bazel do. FSP’s declaration index covers source languages, so the agent falls back to a text search and reads every mention.</p>
     <div class="legend"><span><span class="mk mk-first mk-accio"></span>first result</span><span><span class="mk mk-found mk-accio"></span>found, not first</span><span><span class="mk mk-miss"></span>not found</span><span><span class="lbar" style="width:28px"></span>&nbsp;lines of a text search, log scale</span></div>
     ${declMatrix()}
   </section>
 </div>
 
-<div class="panel" role="tabpanel" id="beyond" aria-labelledby="tab-beyond" tabindex="-1" hidden>
+<div class="sec" id="beyond">
+  <h2>Beyond FSP</h2>
   <section>
-    <h2>What agents ask for</h2>
+    <h3>What agents ask for</h3>
     <p class="note">${num(cov.total)} accio calls by coding agents in ${num(cov.sessions)} sessions in this repository, ${esc(cov.from.slice(0, 10))} to ${esc(cov.to.slice(0, 10))}, from the Claude Code session files. <b>${pc(noRequest / cov.total)}</b> of them ask for uses, subtypes, call paths, tests or change context, which FSP has no request for.</p>
     <div class="legend"><span><span class="key both"></span>both tools have a request</span><span><span class="key k-accio"></span>only accio</span></div>
     <div class="tw">${R.svg}</div>
     <details><summary>Show the numbers</summary><div class="tw">${R.table}</div></details>
     <p class="note">These are calls made to accio, so they show what agents use, not what FSP would be asked for if it were the only tool. FSP’s semantic search ranks by BM25 alone in this release (no embedding model).</p>
   </section>
-  ${libsSection()}
-  ${capsSection()}
+  ${libsSection().replace(/<h2>/g, '<h3>').replace(/<\/h2>/g, '</h3>')}
+  ${capsSection().replace(/<h2>/g, '<h3>').replace(/<\/h2>/g, '</h3>')}
 </div>
 
-<div class="panel" role="tabpanel" id="method" aria-labelledby="tab-method" tabindex="-1" hidden>
-  <section>
-    <h2>How it was measured</h2>
-    ${loadNote}
-    <div class="method">
-  <ul>
+<div class="sec" id="details">
+  <h2>Details</h2>
+  ${tabset('details', [
+    ['How it was measured', `${loadNote}<div class="method">  <ul>
         <li><b>Builds.</b> Each phase ran alone on worktrees of the Branch Deck pool at one commit: <code>accio index</code> with an empty <code>ACCIO_HOME</code>; <code>fsp-server</code> over stdio with an empty <code>FSP_DATA_DIR</code>, default settings (watcher, declaration index, BM25 semantic index), timed from <code>initialize</code> to <code>workspace/indexReady</code>. Memory is the resident size of the process tree, sampled every 250 ms. Resident memory is measured idle, after a few queries${B['accio-resident']?.watchers?.length ? `; accio’s per-worktree watchers held ${B['accio-resident'].watchers.map(w => fbytes(w.rssKb * 1024)).join(' and ')}` : ''}.</li>
         <li><b>Queries.</b> The 160 text, regex, file and symbol searches of the November 11 comparison with JetBrains MCP, from Claude Code sessions in this repository. ${REPS} timed runs after a warm-up; a grading run at limit 500.${hasServe ? ' accio ran twice: as the CLI an agent runs (a process per query) and as one <code>accio serve</code> process; both give the same answers (step 15 checks it).' : ''} The truth for text is every line that matches in the files either tool returned or that are named like the query; for files, every tracked or untracked file that matches the glob.</li>
         <li><b>Translation.</b> FSP gets the meaning of the query: the case rule through <code>isCaseSensitive</code>, directory scopes as <code>dirs</code>, other scopes as <code>includes</code>/<code>excludes</code>, a bare glob of accio (<code>Foo*</code>, the file name anywhere) as <code>**/Foo*</code>. A query FSP cannot express in one request is sent as written or counted as not run; nothing is filtered on the client.</li>
         <li><b>FSP partial answers.</b> ${fspPartial.length} queries scoped to directories this checkout does not have: FSP scanned and said <code>partial</code>; the answers are graded like any other.</li>
         <li><b>Not compared.</b> The corpus’s 30 references, semantic and context queries (no FSP request, or BM25 only); answer size (accio prints text for an agent, FSP returns JSON for a client).</li>
         <li><b>Reproduce.</b> <a href="https://github.com/develar/search-bench#fsp--accio">develar/search-bench</a>: <code>bun fsp-bench.mjs --a &lt;worktree&gt; --b &lt;worktree&gt;</code> runs every step, then checks the data and this page’s numbers (step 15).</li>
-      </ul>
-    </div>
-  </section>
+      </ul></div>`],
+    ['Misses, query by query', `  <div class="cols">
+    <div><h3>accio missed matches</h3><ul class="gaps">${gapList(archiveMiss, 'accio')}</ul><p class="note">accio leaves <code>openspec/changes/archive/</code> out unless the scope names it (decision 2026-11-10-openspec-archive-is-history), yet answers <code>complete</code>. Filed as <a href="https://github.com/JetBrains/accio/issues/1312">accio#1312</a>.</p></div>
+    <div><h3>FSP could not run</h3><ul class="gaps">${gapList(failed('fsp'), 'fsp')}</ul><p class="note">Sent as the agent wrote them; nothing was worked around on the client.</p></div>
+`],
+    ['Speed tables', `<div class="tw">${speedTable('accio')}</div>${hasServe ? `<div class="tw">${speedTable('accio-serve')}</div>` : ''}`],
+  ], ['method', 'gaps', 'speed-tables'])}
 </div>
 </main>
 <div id="tip" hidden></div>
 <script type="application/json" id="marks">${JSON.stringify(DATA).replace(/</g, '\\u003c')}</script>
 <script>
 (() => {
-  // Tabs. A hash names a panel or anything inside one: the panel shows, the thing opens and scrolls into view.
-  const tabs = [...document.querySelectorAll('[role=tab]')]
-  const panels = tabs.map(t => document.getElementById(t.getAttribute('aria-controls')))
-  const bar = document.querySelector('.tabs')
-  const route = moved => {
+  // Tabs inside sections. A hash that names a panel, or anything inside one, selects it; a <details> opens.
+  const sets = [...document.querySelectorAll('.tabset')].map(el => {
+    const tabs = [...el.querySelector('.tabs').children]
+    const panels = tabs.map(t => document.getElementById(t.getAttribute('aria-controls')))
+    const select = (i, focus) => tabs.forEach((t, j) => {
+      t.setAttribute('aria-selected', i === j)
+      t.tabIndex = i === j ? 0 : -1
+      panels[j].hidden = i !== j
+      if (i === j && focus) t.focus()
+    })
+    el.querySelector('.tabs').addEventListener('click', e => {
+      const i = tabs.indexOf(e.target.closest('[role=tab]'))
+      if (i < 0) return
+      e.preventDefault()
+      select(i)
+      history.replaceState(null, '', tabs[i].getAttribute('href'))
+    })
+    el.querySelector('.tabs').addEventListener('keydown', e => {
+      const i = tabs.indexOf(document.activeElement)
+      const n = {ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1}[e.key]
+      if (i < 0 || n == null) return
+      e.preventDefault()
+      select((n + tabs.length) % tabs.length, true)
+    })
+    return {panels, select}
+  })
+  const route = () => {
     let el = null
     try { el = document.getElementById(decodeURIComponent(location.hash.slice(1))) } catch {}
-    const panel = (el && el.closest('[role=tabpanel]')) || panels[0]
-    tabs.forEach((t, i) => {
-      const on = panels[i] === panel
-      t.setAttribute('aria-selected', on)
-      t.tabIndex = on ? 0 : -1
-      panels[i].hidden = !on
-      if (on && moved) t.scrollIntoView({block: 'nearest', inline: 'nearest'})
-    })
-    if (el && el !== panel) {
-      if (el.tagName === 'DETAILS') el.open = true
-      el.scrollIntoView({block: 'center'})
-    } else if (moved && window.scrollY > bar.offsetTop) window.scrollTo(0, bar.offsetTop)
+    if (!el) return
+    for (const s of sets) {
+      const i = s.panels.findIndex(p => p.contains(el))
+      if (i >= 0) s.select(i)
+    }
+    if (el.tagName === 'DETAILS') el.open = true
+    el.scrollIntoView({block: el.tagName === 'DETAILS' ? 'center' : 'start'})
   }
-  window.addEventListener('hashchange', () => route(true))
-  route(false)
-  bar.addEventListener('keydown', e => {
-    const i = tabs.indexOf(document.activeElement)
-    const n = {ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1}[e.key]
-    if (i < 0 || n == null) return
-    e.preventDefault()
-    const t = tabs[(n + tabs.length) % tabs.length]
-    t.focus()
-    location.hash = t.getAttribute('href')
-  })
+  window.addEventListener('hashchange', route)
+  route()
+  // The section links: the one of the section on the screen is marked.
+  const links = [...document.querySelectorAll('.toc a')]
+  const secs = links.map(a => document.getElementById(a.getAttribute('href').slice(1)))
+  const mark = () => {
+    let cur = 0
+    secs.forEach((sec, i) => { if (sec && sec.getBoundingClientRect().top < 120) cur = i })
+    links.forEach((a, i) => a.setAttribute('aria-current', i === cur))
+    const a = links[cur], bar = a?.parentElement
+    if (a && (a.offsetLeft < bar.scrollLeft || a.offsetLeft + a.offsetWidth > bar.scrollLeft + bar.clientWidth)) bar.scrollLeft = a.offsetLeft - 16
+  }
+  addEventListener('scroll', mark, {passive: true})
+  mark()
   const D = JSON.parse(document.getElementById('marks').textContent)
   const NS = 'http://www.w3.org/2000/svg'
   const el = (name, attrs, parent) => { const e = document.createElementNS(NS, name); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e }
@@ -962,7 +1046,7 @@ a.s { cursor: pointer }
   for (const g of document.querySelectorAll('g.lane-dots')) {
     const y = g.dataset.y, t = g.dataset.t
     for (const [x, qid, label] of D.lanes[g.dataset.lane]) {
-      const h = el('g', {class: 'hit', tabindex: '0', 'data-tip': qid + ' · ' + tool(t) + ' · ' + label + ' · ' + D.q[qid]}, g)
+      const h = el('g', {class: 'hit', tabindex: '0', 'data-tip': qid + ' · ' + (g.dataset.name || tool(t)) + ' · ' + label + ' · ' + D.q[qid]}, g)
       el('circle', {cx: x, cy: y, r: 12, fill: 'transparent'}, h)
       el('circle', {cx: x, cy: y, r: 4, class: 'dot d-' + t}, h)
     }
