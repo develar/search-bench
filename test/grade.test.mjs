@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test'
-import {declLines, hitDecls, symbolTruth, textTruth} from '../lib/grade.mjs'
+import {byDesign, declLines, hitDecls, symbolTruth, textTruth} from '../lib/grade.mjs'
 
 const texts = {
   'a/Foo.kt': ['package a', '', '@Service', 'class Foo(val name: String) {', '  fun Foo.render() = name', '  fun render(x: Int) = x', '}', 'fun use() = Foo("x").render()'].join('\n'),
@@ -48,4 +48,15 @@ test('a hit with a name line stands for that line alone; the IDE hit for the dec
   expect(hitDecls('ijproxy', {file: 'b/Bar.java', line: 2}, decls)).toEqual([3, 7])
   // A hit outside the files of the truth stands for nothing.
   expect(hitDecls('accio', {file: 'x/Y.kt', line: 1}, decls)).toEqual([])
+})
+
+test('a file a tool leaves out by a documented default counts for neither, unless the query names it', () => {
+  const f = 'plugins/air/openspec/changes/archive/2026-11-17-x/tasks.md'
+  expect(byDesign(f)?.tool).toBe('accio')
+  expect(byDesign(f, ['plugins/air/**'])?.tool).toBe('accio')
+  // A scope inside the archive, or accio's @archive, searches it: the file is graded as any other.
+  expect(byDesign(f, ['plugins/air/openspec/changes/archive/'])).toBeNull()
+  expect(byDesign(f, ['@archive'])).toBeNull()
+  expect(byDesign('plugins/air/openspec/specs/a/spec.md')).toBeNull()
+  expect(byDesign('docs/archive/old.md')).toBeNull()
 })

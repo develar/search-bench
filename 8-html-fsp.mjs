@@ -110,7 +110,9 @@ const serveSpeed = kinds.map(k => {
   return {k, n: v.length, serve: {p50: median(v.map(g => tl(g, 'accio-serve').ms))}, fsp: {p50: median(v.map(g => tl(g, 'fsp').ms))}}
 })
 const failed = t => grades.filter(g => ['unsupported', 'error'].includes(tl(g, t)?.outcome))
-const archiveMiss = grades.filter(g => (tl(g, 'accio')?.missed ?? []).some(m => m.includes('openspec/changes/archive/')))
+// Queries with files a tool leaves out by a documented default (5-grade, BY_DESIGN): graded for neither tool.
+const byDesignQs = grades.filter(g => g.byDesign)
+const accioMiss = grades.filter(g => (tl(g, 'accio')?.missedCount ?? 0) > 0)
 const recallOf = (t, ks) => {
   const v = grades.filter(g => ks.includes(g.kind) && tl(g, 'accio') && tl(g, 'fsp') && !g.ungraded).map(g => tl(g, t)?.grade?.recall).filter(x => x != null)
   return v.reduce((a, b) => a + b, 0) / v.length
@@ -166,7 +168,7 @@ const ROWS = {
   ],
   answers: [
     {group: 'Answers', rows: [
-      {label: 'Text and regex recall', a: recallOf('accio', ['text', 'regex']), f: recallOf('fsp', ['text', 'regex']), fmt: pc, better: 'higher', max: 1, says: 'a higher text recall', note: archiveMiss.length ? `accio skips OpenSpec’s archive (${archiveMiss.length} queries)` : null},
+      {label: 'Text and regex recall', a: recallOf('accio', ['text', 'regex']), f: recallOf('fsp', ['text', 'regex']), fmt: pc, better: 'higher', max: 1, says: 'a higher text recall', note: byDesignQs.length ? `OpenSpec’s archive, which accio leaves out by design, counts for neither (${byDesignQs.length} queries)` : null},
       {label: 'File name recall', a: recallOf('accio', ['file']), f: recallOf('fsp', ['file']), fmt: pc, better: 'higher', max: 1},
       {label: 'Queries it could run', a: graded.length - failed('accio').length, f: graded.length - failed('fsp').length, fmt: v => `${v} of ${graded.length}`, better: 'higher', max: graded.length},
       {label: 'Declarations outside code found', a: structFound('accio'), f: structFound('fspSymbol'), fmt: v => `${v} of ${structure.length}`, better: 'higher', max: structure.length, says: 'more declarations found outside source code', note: 'registry keys, extension points, actions, Bazel'},
@@ -995,7 +997,7 @@ a.s { cursor: pointer }
   </section>
   <section>
     <h3>Which queries each answered in full</h3>
-    <p class="note">One square per query, graded against every line or file that truly matches. accio missed lines only under OpenSpec’s archive, which it leaves out on purpose. FSP could not run ${failed('fsp').length} queries; <a href="#details-gaps">Details</a> says why for each.</p>
+    <p class="note">One square per query, graded against every line or file that truly matches.${byDesignQs.length ? ` The lines and files under OpenSpec’s archive, which accio leaves out by design and names in its note, count for neither tool (${byDesignQs.length} queries; Details lists them).` : ''} FSP could not run ${failed('fsp').length} queries; <a href="#details-gaps">Details</a> says why for each.</p>
   <div class="legend"><span><span class="cell full"></span>every match found</span><span><span class="cell part"></span>some matches missed</span><span><span class="cell fail"></span>could not run</span><span><span class="cell empty"></span>nothing to find</span><span>filled in the tool’s color</span></div>
   <div class="cells-wrap">${cells()}</div>
   </section>
@@ -1034,7 +1036,9 @@ a.s { cursor: pointer }
         <li><b>Reproduce.</b> <a href="https://github.com/develar/search-bench#fsp--accio">develar/search-bench</a>: <code>bun fsp-bench.mjs --a &lt;worktree&gt; --b &lt;worktree&gt;</code> runs every step, then checks the data and this page’s numbers (step 15).</li>
       </ul></div>`],
     ['Misses, query by query', `  <div class="cols">
-    <div><h3>accio missed matches</h3><ul class="gaps">${gapList(archiveMiss, 'accio')}</ul><p class="note">accio leaves <code>openspec/changes/archive/</code> out unless the scope names it (decision 2026-11-10-openspec-archive-is-history), and says so in its note since <a href="https://github.com/JetBrains/accio/issues/1312">accio#1312</a>; its JSON still answers <code>complete</code>, filed as <a href="https://github.com/JetBrains/accio/issues/1467">accio#1467</a>.</p></div>
+    <div><h3>accio missed matches</h3>${accioMiss.length ? `<ul class="gaps">${gapList(accioMiss, 'accio')}</ul>` : '<p class="note">None.</p>'}
+    ${byDesignQs.length ? `<h3>Left out by design, counted for neither</h3><ul class="gaps">${byDesignQs.map(g => `<li><span class="kchip">${esc(g.kind)}</span><code>${esc(String(g.q).slice(0, 70))}</code>${g.scopes?.length ? ` <span class="scope">in ${esc(g.scopes.join(' ').slice(0, 70))}</span>` : ''}<div class="why">${g.byDesign.lines ? `${g.byDesign.lines} lines in ${g.byDesign.files} files` : `${g.byDesign.files} files`} of ${esc(g.byDesign.what)}, e.g. ${esc(String(g.byDesign.sample[0]))}</div></li>`).join('')}</ul>
+    <p class="note">accio leaves <code>openspec/changes/archive/</code> out unless the scope names it (decision 2026-11-10-openspec-archive-is-history): the archive is the history of closed changes, not the code. Its answer names the files left out in a note (<a href="https://github.com/JetBrains/accio/issues/1312">accio#1312</a>); its JSON still says <code>complete</code>, filed as <a href="https://github.com/JetBrains/accio/issues/1467">accio#1467</a>. FSP searches the archive and returns these lines; they are neither its hits nor accio’s misses.</p>` : ''}</div>
     <div><h3>FSP could not run</h3><ul class="gaps">${gapList(failed('fsp'), 'fsp')}</ul><p class="note">Sent as the agent wrote them; nothing was worked around on the client.</p></div>
 `],
     ['Speed tables', `${hasServe ? `<div class="tw">${speedTable('accio-serve')}</div>` : ''}<div class="tw">${speedTable('accio')}</div>`],

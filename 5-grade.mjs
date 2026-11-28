@@ -10,7 +10,7 @@ import {parseArgs} from 'node:util'
 import {readJsonl} from './lib/jsonl.mjs'
 import {code, fmtBytes, fmtMs, groupBy, mdTable, median, pct, quantile} from './lib/stats.mjs'
 import {globMatcher, scopeMatcher, explicitGlob} from './lib/glob.mjs'
-import {hitDecls, symbolTruth, textTruth} from './lib/grade.mjs'
+import {byDesign, hitDecls, symbolTruth, textTruth} from './lib/grade.mjs'
 import {fileNameCandidates} from './lib/candidates.mjs'
 import {loadUniverse} from './lib/universe.mjs'
 
@@ -85,14 +85,23 @@ for (const [qid, rs] of byQ) {
   if (e.unsupported) g.unsupported = e.unsupported
   const files = new Set()
   for (const tool of TOOLS) for (const h of grade[tool]?.hits ?? []) if (h.file) files.add(h.file)
+  // Files a tool leaves out by a documented default count for neither tool (lib/grade.mjs, BY_DESIGN).
+  const bd = f => byDesign(f, e.scopes ?? [])
 
   if (e.kind === 'text' || e.kind === 'regex') {
     const cand = new Set([...files, ...fileNameCandidates(e, universeList)])
-    const scoped = [...cand].filter(f => inScope(f) && universe.has(f))
+    const scopedAll = [...cand].filter(f => inScope(f) && universe.has(f))
+    const scoped = scopedAll.filter(f => !bd(f))
     const t = textTruth(e, scoped, fileText)
     if (!t) g.ungraded = 'pattern does not convert to JS'
     else {
       g.truth = t.truth.size
+      const left = scopedAll.filter(f => bd(f))
+      const lt = left.length ? textTruth(e, left, fileText) : null
+      if (lt?.truth.size) {
+        const d = bd(left[0])
+        g.byDesign = {tool: d.tool, what: d.what, lines: lt.truth.size, files: new Set([...lt.truth].map(k => k.slice(0, k.lastIndexOf(':')))).size, sample: [...lt.truth].slice(0, 3)}
+      }
       g.drifted = scoped.some(f => drifted.has(f))
       g.unreadable = t.unreadable.length
       for (const tool of TOOLS) {
@@ -104,7 +113,7 @@ for (const [qid, rs] of byQ) {
           const hs = (ans.hits ?? []).filter(h => h.file)
           const outU = hs.filter(h => !universe.has(h.file)).length
           const outS = hs.filter(h => universe.has(h.file) && !inScope(h.file)).length
-          const graded = hs.filter(h => universe.has(h.file) && inScope(h.file) && !t.unreadable.includes(h.file))
+          const graded = hs.filter(h => universe.has(h.file) && inScope(h.file) && !t.unreadable.includes(h.file) && !bd(h.file))
           const keys = new Set(graded.map(key))
           const tp = [...keys].filter(k => t.truth.has(k)).length
           return {hits: hs.length, outOfUniverse: outU, outOfScope: outS, precision: keys.size ? tp / keys.size : null, tp, keys}
@@ -128,8 +137,11 @@ for (const [qid, rs] of byQ) {
     const test = e.mode === 'substring'
       ? (sub => f => f.toLowerCase().includes(sub))(e.q.toLowerCase())
       : (m => (e.caseRule === 'insensitive' ? f => m(f.toLowerCase()) : m))(globMatcher(explicitGlob(e.caseRule === 'insensitive' ? e.q.toLowerCase() : e.q)))
-    const truth = new Set(universeList.filter(f => inScope(f) && test(f)))
+    const matching = universeList.filter(f => inScope(f) && test(f))
+    const truth = new Set(matching.filter(f => !bd(f)))
     g.truth = truth.size
+    const leftFiles = matching.filter(f => bd(f))
+    if (leftFiles.length) g.byDesign = {tool: bd(leftFiles[0]).tool, what: bd(leftFiles[0]).what, files: leftFiles.length, sample: leftFiles.slice(0, 3)}
     for (const tool of TOOLS) {
       if (!g.tools[tool]) continue
       const score = (ans, cap) => {
@@ -138,7 +150,7 @@ for (const [qid, rs] of byQ) {
         if (ans.outcome === 'error' || ans.outcome === 'unsupported') ans = {...ans, hits: [], complete: null}
         const hs = [...new Set((ans.hits ?? []).map(h => h.file).filter(Boolean))]
         const dirs = hs.filter(f => f.endsWith('/'))
-        const fs = hs.filter(f => !f.endsWith('/'))
+        const fs = hs.filter(f => !f.endsWith('/') && !bd(f))
         const outU = fs.filter(f => !universe.has(f)).length
         const tp = fs.filter(f => truth.has(f)).length
         const inU = fs.length - outU
