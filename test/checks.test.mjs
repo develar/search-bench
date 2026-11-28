@@ -71,7 +71,11 @@ test('fresh: the checkout comes back and every probe has a time or a stale mark'
   const ok = {head: 'h', headAtEnd: 'h', dirtyAtEnd: [], runs: [{scenario: 'edit', tool: 'fsp', probes: [{kind: 'text', q: 't', correctAtMs: 5}, {kind: 'symbol', q: 't', correctAtMs: null, stale: true}]}]}
   expect(checkFresh(ok)).toEqual([])
   expect(checkFresh({...ok, dirtyAtEnd: ['M a.kt']}).length).toBe(1)
-  expect(checkFresh({...ok, runs: [{scenario: 'move', tool: 'accio', legs: [{probes: [{kind: 'file', q: 'a', correctAtMs: null}]}]}]}).length).toBe(1)
+  expect(checkFresh({...ok, runs: [{scenario: 'move', tool: 'accio', legs: [{checkoutMs: 9, probes: [{kind: 'file', q: 'a', correctAtMs: null}]}]}]}).length).toBe(1)
+  // A move's times run from the end of git checkout: the leg carries the checkout's own time.
+  const leg = {to: 'r', checkoutMs: 9, probes: [{kind: 'file', q: 'a', correctAtMs: 5}]}
+  expect(checkFresh({...ok, runs: [{scenario: 'move', tool: 'fsp', legs: [leg]}]})).toEqual([])
+  expect(checkFresh({...ok, runs: [{scenario: 'move', tool: 'fsp', legs: [{...leg, checkoutMs: undefined}]}]})).toEqual(['fresh move fsp: the leg to r has no checkout time'])
 })
 
 test('numbers: the page shows what the data says', () => {

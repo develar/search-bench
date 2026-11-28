@@ -189,8 +189,12 @@ const FRESH_ROWS = (() => {
   const fmtF = v => (v >= fresh.waitMs ? `stale after ${fms(fresh.waitMs)}` : fms(v))
   const NAME = {edit: 'A function added to a file', add: 'A new file', delete: 'A file deleted'}
   const rows = Object.entries(NAME).map(([sc, label]) => ({label: `${label}: until text search is right`, title: label, a: ms(probe(sc, 'accio')), f: ms(probe(sc, 'fsp')), ...stale(probe(sc, 'accio'), probe(sc, 'fsp')), fmt: fmtF, better: 'lower'}))
+  // A move has a wait of its own (`moveWaitMs`, an hour): the 30 s of a single file would call a slow but right move stale.
+  const moveWait = fresh.moveWaitMs ?? fresh.waitMs
+  const msMove = p => (p == null ? null : p.stale || p.correctAtMs == null ? moveWait : Math.min(p.correctAtMs, moveWait))
+  const staleMove = p => p != null && (p.stale || p.correctAtMs == null || p.correctAtMs > moveWait)
   const move = t => fresh.runs.find(r => r.scenario === 'move' && r.tool === t)?.legs?.[0]?.probes?.[0]
-  if (fresh.move) rows.push({label: 'Checkout moved: until an old file is found', title: `Checkout moved ${fresh.move.spec}`, note: `${num(fresh.move.changedFiles)} files change`, a: ms(move('accio')), f: ms(move('fsp')), ...stale(move('accio'), move('fsp')), fmt: v => (v >= fresh.waitMs ? 'stale' : fsec(v / 1000)), better: 'lower', says: 'a faster answer after a checkout move'})
+  if (fresh.move) rows.push({label: 'Checkout moved: until an old file is found', title: `Checkout moved ${fresh.move.spec}`, note: `${num(fresh.move.changedFiles)} files change; from the end of git checkout`, a: msMove(move('accio')), f: msMove(move('fsp')), staleA: staleMove(move('accio')), staleF: staleMove(move('fsp')), fmt: v => (v >= moveWait ? 'stale' : fsec(v / 1000)), better: 'lower', says: 'a faster answer after a checkout move'})
   return rows.filter(r => r.a != null && r.f != null)
 })()
 if (FRESH_ROWS.length) ROWS.build.push({group: 'When files change', rows: FRESH_ROWS})
@@ -522,7 +526,7 @@ function freshSection() {
     const t = p => (p.correctAtMs == null ? 'stale' : fsec(p.correctAtMs / 1000))
     const [appear, gone] = l.probes
     return `<tr><th scope="row"><span class="key k-${toolKey(r.tool)}"></span>${esc(TOOLN[r.tool] ?? r.tool)}<span class="sub">${i === 0 ? `to ${esc(fresh.move.spec)}` : 'back to HEAD'}</span></th>
-      <td class="r">${t(appear)}</td><td class="r">${t(gone)}</td><td class="r">${l.readyMs == null ? '–' : fsec(l.readyMs / 1000)}</td>
+      <td class="r">${fsec(l.checkoutMs / 1000)}</td><td class="r">${t(appear)}</td><td class="r">${t(gone)}</td><td class="r">${l.readyMs == null ? '–' : fsec(l.readyMs / 1000)}</td>
       <td class="r">${l.peakRssKb ? fbytes(l.peakRssKb * 1024) : '–'}</td><td class="r">${l.diskBytes?.[0] != null && l.diskBytes?.[1] != null ? fbytes(Math.abs(l.diskBytes[1] - l.diskBytes[0])) : '–'}</td></tr>`
   })).join('')
   return `<section>
@@ -530,8 +534,8 @@ function freshSection() {
   <p class="note">The time from a write on the disk to the first right answer, each tool with a change of its own. accio answers from the disk at the time of the query; FSP keeps its index current with a file watcher, and a request may carry a high water mark to wait for every earlier change. A bar is on a log scale; <b>stale</b> is still wrong after ${fms(fresh.waitMs)}.</p>
   <div class="tw"><table class="decl"><thead><tr><th>Tool</th>${kindsOf.map(k => `<th>${esc({text: 'Text', file: 'File name', symbol: 'Declaration'}[k] ?? k)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
   ${moves.length ? `<h3>Moving the checkout ${esc(fresh.move.spec)}: ${num(fresh.move.changedFiles)} files change</h3>
-  <p class="note"><code>${esc(fresh.move.onlyRev)}</code> exists only in the older tree, <code>${esc(fresh.move.onlyHead)}</code> only at HEAD. One tool ran at a time; the time is from the start of <code>git checkout</code>.</p>
-  <div class="tw"><table><thead><tr><th>Tool</th><th class="r">Old file appears</th><th class="r">New file gone</th><th class="r">Index ready</th><th class="r">Peak memory</th><th class="r">Disk change</th></tr></thead><tbody>${moveRows}</tbody></table></div>` : ''}
+  <p class="note"><code>${esc(fresh.move.onlyRev)}</code> exists only in the older tree, <code>${esc(fresh.move.onlyHead)}</code> only at HEAD. One tool ran at a time. The times are from the end of <code>git checkout</code>, when an agent would ask next; the checkout itself took the time in its own column. <b>stale</b> is still wrong after ${fms(fresh.moveWaitMs ?? fresh.waitMs)}.</p>
+  <div class="tw"><table><thead><tr><th>Tool</th><th class="r">git checkout</th><th class="r">Old file appears</th><th class="r">New file gone</th><th class="r">Index ready</th><th class="r">Peak memory</th><th class="r">Disk change</th></tr></thead><tbody>${moveRows}</tbody></table></div>` : ''}
 </section>`
 }
 

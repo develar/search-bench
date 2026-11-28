@@ -8,7 +8,9 @@
 // - `add`: a new Kotlin file declaring a new class;
 // - `delete`: a tracked Kotlin file removed (its class and name must disappear);
 // - `move`: the checkout moved to `--move <rev>` and back, one tool running at a time: the file only at HEAD
-//   must disappear and the file only at <rev> appear.
+//   must disappear and the file only at <rev> appear. The time runs from the moment `git checkout` returns, when an
+//   agent would ask next; the checkout's own time is `checkoutMs`. A tool may take in the change while git writes it,
+//   which counts for it, as it does for the agent.
 //
 // Tools: `fsp` (polled), `fsp-mark` (the first text and file request carries `highWaterMark`, §6.8), `accio` (the
 // CLI: freshness at query time), `accio-serve` (`accio serve`, no notice), `accio-serve-changed` (`changed` with the
@@ -163,7 +165,7 @@ async function stopServers() {
 }
 
 const result = {
-  startedAt: new Date().toISOString(), repo: REPO, head: head0, waitMs: WAIT, load: [loadavg()[0]],
+  startedAt: new Date().toISOString(), repo: REPO, head: head0, waitMs: WAIT, moveWaitMs: Number(opts['move-wait-ms']), load: [loadavg()[0]],
   accioVersion: Bun.spawnSync([opts.accio, '--version']).stdout.toString().trim(),
   fspVersion: Bun.spawnSync([opts.fsp, '--version']).stdout.toString().trim(), runs: [],
 }
@@ -248,10 +250,11 @@ try {
         const srvPid = tool === 'fsp' ? ctx.fsp.pid : tool === 'accio-serve' ? ctx.serve.pid : null
         const smp = srvPid ? sampleTree(srvPid, 48 * 2 ** 20, () => {}) : null
         const disk0 = duBytes(tool === 'fsp' ? opts['fsp-data'] : process.env.ACCIO_HOME)
-        const t0 = performance.now()
+        const tc = performance.now()
         const co = git(...argv)
         if (co.exitCode !== 0) throw new Error(`git checkout ${to}: ${co.stderr.toString()}`)
-        const checkoutMs = performance.now() - t0
+        const t0 = performance.now()
+        const checkoutMs = t0 - tc
         const wait = Number(opts['move-wait-ms'])
         const probes = [
           await probe(tool, {kind: 'file', q: present, present}, t0, wait),
