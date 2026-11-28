@@ -195,6 +195,10 @@ const FRESH_ROWS = (() => {
   const staleMove = p => p != null && (p.stale || p.correctAtMs == null || p.correctAtMs > moveWait)
   const move = t => fresh.runs.find(r => r.scenario === 'move' && r.tool === t)?.legs?.[0]?.probes?.[0]
   if (fresh.move) rows.push({label: 'Checkout moved: until an old file is found', title: `Checkout moved ${fresh.move.spec}`, note: `${num(fresh.move.changedFiles)} files change; from the end of git checkout`, a: msMove(move('accio')), f: msMove(move('fsp')), staleA: staleMove(move('accio')), staleF: staleMove(move('fsp')), fmt: v => (v >= moveWait ? 'stale' : fsec(v / 1000)), better: 'lower', says: 'a faster answer after a checkout move'})
+  // The checkout itself, with the tool running: a server's watcher takes in the change while git writes it, and git
+  // pays for it. The row above starts when git returns, so this one is the other half of what the agent waits for.
+  const checkoutOf = t => fresh.runs.find(r => r.scenario === 'move' && r.tool === t)?.legs?.[0]?.checkoutMs
+  if (fresh.move && checkoutOf('accio') != null && checkoutOf('fsp') != null) rows.push({label: 'Checkout moved: git checkout while the tool runs', title: `git checkout ${fresh.move.spec}`, note: 'the same checkout; FSP’s watcher takes in the change while git writes it', a: checkoutOf('accio'), f: checkoutOf('fsp'), fmt: v => fsec(v / 1000), better: 'lower', says: 'a faster git checkout while it runs'})
   return rows.filter(r => r.a != null && r.f != null)
 })()
 if (FRESH_ROWS.length) ROWS.build.push({group: 'When files change', rows: FRESH_ROWS})
@@ -599,7 +603,7 @@ function subsLead() {
   const a = subsAgg('references')
   if (!a) return ''
   const textMax = caps.substituteMeta?.textMax
-  return `<p class="note"><b>A missing request is work the agent does by hand.</b> The share above counts what FSP has no request for, not what an agent cannot do with FSP: to find the uses of a name it searches the name as text and reads the lines. On ${a.n} sampled <code>references</code> questions of the agents, FSP’s text search returned a median of ${num(a.textLines)} lines in ${num(a.textFiles)} files where accio named ${num(a.accioUses)} uses in ${num(a.accioFiles)} files, ${a.ratio == null ? '' : `${a.ratio >= 10 ? Math.round(a.ratio) : a.ratio.toFixed(1)}× the lines to read. A name used in few places costs little; a common one buries the answer: in ${a.tenfold} of ${a.n} questions the text gave ten lines or more per use, `}${a.cut ? `${a.cut} of the searches stopped at ${num(textMax)} lines, and ` : ''}in ${a.missedIn} of the ${a.done} searches that finished the text left out files of accio’s answer.</p>`
+  return `<p class="note"><b>A missing request costs little for a rare name and a lot for a common one.</b> The share above counts what FSP has no request for, not what an agent cannot do with FSP: to find the uses of a name it searches the name as text and reads the lines. On ${a.n} sampled <code>references</code> questions of the agents, FSP’s text search returned a median of ${num(a.textLines)} lines in ${num(a.textFiles)} files where accio named ${num(a.accioUses)} uses in ${num(a.accioFiles)} files, ${a.ratio == null ? '' : `${a.ratio >= 10 ? Math.round(a.ratio) : a.ratio.toFixed(1)}× the lines to read. A common name buries the answer: in ${a.tenfold} of ${a.n} questions the text gave ten lines or more per use, `}${a.cut ? `${a.cut} of the searches stopped at ${num(textMax)} lines, and ` : ''}in ${a.missedIn} of the ${a.done} searches that finished the text left out files of accio’s answer.</p>`
 }
 function subsSection() {
   if (!SUBS) return ''
