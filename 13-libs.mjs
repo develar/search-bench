@@ -4,7 +4,8 @@
 // asks `accio symbol` and FSP's symbolSearch (and a literal textSearch of the simple name) for the same name.
 //
 // The probes: the names of the agent calls (step 1) whose first accio hit was in a library, most asked first, then
-// `--names`. Usage: BENCH_REPO=<worktree> ACCIO_HOME=<home> bun 13-libs.mjs --fsp <fsp-server> --fsp-data <dir>
+// `--names`. A library hit counts only when it names the asked declaration (`libHitNames`): a hit in `@lib/` of
+// another declaration is a wrong answer, not a found one. Usage: BENCH_REPO=<worktree> ACCIO_HOME=<home> bun 13-libs.mjs --fsp <fsp-server> --fsp-data <dir>
 //   [--n 8] [--names kotlinx.coroutines.CoroutineScope,...] [--out data/libs-fsp.json]
 import {writeFileSync} from 'node:fs'
 import {join} from 'node:path'
@@ -13,6 +14,7 @@ import {LspStdio} from './lib/lsp-stdio.mjs'
 import {readJsonl} from './lib/jsonl.mjs'
 import {REPO} from './lib/universe.mjs'
 import {fspReady} from './lib/proc.mjs'
+import {libHitNames} from './lib/query.mjs'
 
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
@@ -65,19 +67,20 @@ for (const p of probes) {
   }
   const obj = Array.isArray(data) ? data[0] : data
   const hits = obj?.hits ?? []
-  const libHits = hits.filter(h => h.file?.startsWith('@lib/'))
+  const inLibs = hits.filter(h => h.file?.startsWith('@lib/'))
+  const libHits = inLibs.filter(h => libHitNames(h, p.name))
   const sym = await fsp.request('workspace/symbolSearch', {query: simple(p.name), matchMode: 'exact', isCaseSensitive: true, maxResults: 50}, 120_000)
   const text = await fsp.request('workspace/textSearch', {query: simple(p.name), isRegExp: false, isCaseSensitive: true, maxResults: 200}, 120_000)
   const symFiles = (sym.result?.results ?? []).map(r => rel(r.uri))
   const textFiles = [...new Set((text.result?.results ?? []).map(r => rel(r.uri)))]
   rows.push({
     ...p,
-    accio: {ms: med(ms), tier: obj?.tier ?? null, quality: obj?.quality ?? null, hits: hits.length, libHits: libHits.length,
+    accio: {ms: med(ms), tier: obj?.tier ?? null, quality: obj?.quality ?? null, hits: hits.length, libHits: libHits.length, libHitsOther: inLibs.length - libHits.length,
       first: libHits[0] ? {file: libHits[0].file, line: libHits[0].line, archive: libHits[0].archive, fqn: libHits[0].fqn} : null},
     fsp: {symbolMs: sym.ms, symbolHits: symFiles.length, symbolFiles: symFiles.slice(0, 5), textMs: text.ms, textFiles: textFiles.length, textCut: !!text.result?.limitHit, error: sym.error?.message ?? text.error?.message ?? null},
   })
   const r = rows.at(-1)
-  console.log(`${p.name.padEnd(60)} accio ${r.accio.libHits ? `${r.accio.first.file}:${r.accio.first.line}` : `no library hit (${r.accio.tier})`} ${r.accio.ms.toFixed(0)} ms; FSP symbol ${r.fsp.symbolHits} in the checkout, text ${r.fsp.textFiles} files`)
+  console.log(`${p.name.padEnd(60)} accio ${r.accio.libHits ? `${r.accio.first.file}:${r.accio.first.line}` : r.accio.libHitsOther ? `${r.accio.libHitsOther} library hits of other names` : `no library hit (${r.accio.tier})`} ${r.accio.ms.toFixed(0)} ms; FSP symbol ${r.fsp.symbolHits} in the checkout, text ${r.fsp.textFiles} files`)
 }
 await fsp.shutdown()
 const out = {at: new Date().toISOString(), repo: REPO, accioVersion: Bun.spawnSync([opts.accio, '--version']).stdout.toString().trim(), probes: rows}

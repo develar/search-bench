@@ -539,7 +539,7 @@ function freshSection() {
 function libsSection() {
   if (!libProbes) return ''
   const rows = libProbes.probes.map(p => `<tr><th scope="row"><code>${esc(p.name)}</code><span class="sub">${p.source === 'agent session' ? `asked by agents ${p.calls}×` : 'sample'}</span></th>
-    <td>${p.accio.first ? `<span class="mk mk-first mk-accio"></span><code class="path">${esc(p.accio.first.file)}:${p.accio.first.line}</code><span class="sub">${fms(p.accio.ms)}</span>` : `<span class="mk mk-miss"></span>no library hit`}</td>
+    <td>${p.accio.first ? `<span class="mk mk-first mk-accio"></span><code class="path">${esc(p.accio.first.file)}:${p.accio.first.line}</code><span class="sub">${fms(p.accio.ms)}</span>` : `<span class="mk mk-miss"></span>${p.accio.libHitsOther ? `${p.accio.libHitsOther} library hits, none of this name` : 'no library hit'}`}</td>
     <td><span class="mk mk-miss"></span>${p.fsp.symbolHits ? `${p.fsp.symbolHits} declarations of the simple name in the checkout` : 'nothing'}<span class="sub">text search: ${num(p.fsp.textFiles)}${p.fsp.textCut ? '+' : ''} files mention it</span></td></tr>`).join('')
   const L = cov.library
   return `<section>
