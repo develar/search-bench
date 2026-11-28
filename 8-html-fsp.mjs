@@ -197,10 +197,6 @@ const FRESH_ROWS = (() => {
   const staleMove = p => p != null && (p.stale || p.correctAtMs == null || p.correctAtMs > moveWait)
   const move = t => fresh.runs.find(r => r.scenario === 'move' && r.tool === t)?.legs?.[0]?.probes?.[0]
   if (fresh.move) rows.push({label: 'Checkout moved: until an old file is found', title: `Checkout moved ${fresh.move.spec}`, note: `${num(fresh.move.changedFiles)} files change; from the end of git checkout`, a: msMove(move('accio')), f: msMove(move('fsp')), staleA: staleMove(move('accio')), staleF: staleMove(move('fsp')), fmt: v => (v >= moveWait ? 'stale' : fsec(v / 1000)), better: 'lower', says: 'a faster answer after a checkout move'})
-  // The checkout itself, with the tool running: a server's watcher takes in the change while git writes it, and git
-  // pays for it. The row above starts when git returns, so this one is the other half of what the agent waits for.
-  const checkoutOf = t => fresh.runs.find(r => r.scenario === 'move' && r.tool === t)?.legs?.[0]?.checkoutMs
-  if (fresh.move && checkoutOf('accio') != null && checkoutOf('fsp') != null) rows.push({label: 'Checkout moved: git checkout while the tool runs', title: `git checkout ${fresh.move.spec}`, note: 'the same checkout; FSP’s watcher takes in the change while git writes it', a: checkoutOf('accio'), f: checkoutOf('fsp'), fmt: v => fsec(v / 1000), better: 'lower', says: 'a faster git checkout while it runs'})
   return rows.filter(r => r.a != null && r.f != null)
 })()
 if (FRESH_ROWS.length) ROWS.build.push({group: 'When files change', rows: FRESH_ROWS})
@@ -540,7 +536,7 @@ function freshSection() {
   <p class="note">The time from a write on the disk to the first right answer, each tool with a change of its own. accio answers from the disk at the time of the query; FSP keeps its index current with a file watcher, and a request may carry a high water mark to wait for every earlier change. A bar is on a log scale; <b>stale</b> is still wrong after ${fms(fresh.waitMs)}.</p>
   <div class="tw"><table class="decl"><thead><tr><th>Tool</th>${kindsOf.map(k => `<th>${esc({text: 'Text', file: 'File name', symbol: 'Declaration'}[k] ?? k)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
   ${moves.length ? `<h3>Moving the checkout ${esc(fresh.move.spec)}: ${num(fresh.move.changedFiles)} files change</h3>
-  <p class="note"><code>${esc(fresh.move.onlyRev)}</code> exists only in the older tree, <code>${esc(fresh.move.onlyHead)}</code> only at HEAD. One tool ran at a time. The times are from the end of <code>git checkout</code>, when an agent would ask next; the checkout itself took the time in its own column. <b>stale</b> is still wrong after ${fms(fresh.moveWaitMs ?? fresh.waitMs)}.</p>
+  <p class="note"><code>${esc(fresh.move.onlyRev)}</code> exists only in the older tree, <code>${esc(fresh.move.onlyHead)}</code> only at HEAD. One tool ran at a time. The times are from the end of <code>git checkout</code>, when an agent would ask next. The checkout’s own time is in its column as measured, one run per leg in the order FSP, accio CLI, accio serve: it is no comparison of the tools, since a repeat without any tool running took 29 s and 47 s under load. <b>stale</b> is still wrong after ${fms(fresh.moveWaitMs ?? fresh.waitMs)}.</p>
   <div class="tw"><table><thead><tr><th>Tool</th><th class="r">git checkout</th><th class="r">Old file appears</th><th class="r">New file gone</th><th class="r">Index ready</th><th class="r">Peak memory</th><th class="r">Disk change</th></tr></thead><tbody>${moveRows}</tbody></table></div>` : ''}
 </section>`
 }
