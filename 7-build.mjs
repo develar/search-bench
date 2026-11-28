@@ -5,7 +5,8 @@
 // Usage: bun 7-build.mjs --a <worktree A> --b <worktree B> --fsp <fsp-server> --home <dir> [--phases accio-cold,fsp-cold,...]
 // Phases: accio-cold, accio-noop, accio-second, accio-cold-nolibs (ACCIO_NO_LIBS=1 in a home of its own: the same
 // files FSP indexes), fsp-cold, fsp-hot, fsp-second, fsp-resident, accio-resident, accio-serve-resident.
-// Output: data/build-fsp.json (one record per phase; a rerun replaces the phases it ran), data/build-fsp/*.log
+// Output: data/build-fsp.json (one record per phase; a rerun replaces the phases it ran), data/build-fsp/*.log. A build
+// record has `parts`, its index on disk by what it holds (lib/disk.mjs), and `checkout`, the tracked files and bytes.
 import {existsSync, mkdirSync, readFileSync, writeFileSync, createWriteStream} from 'node:fs'
 import {join} from 'node:path'
 import {parseArgs} from 'node:util'
@@ -13,6 +14,7 @@ import {loadavg} from 'node:os'
 import {LspStdio} from './lib/lsp-stdio.mjs'
 import {AccioServe} from './lib/accio-serve.mjs'
 import {cpuSeconds, duBytes, sampleTree, treeRssKb} from './lib/proc.mjs'
+import {accioPart, checkoutSize, diskParts, fspPart} from './lib/disk.mjs'
 
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
@@ -41,6 +43,9 @@ const results = existsSync(opts.out) ? JSON.parse(readFileSync(opts.out, 'utf8')
 const save = () => writeFileSync(opts.out, JSON.stringify(results, null, 2))
 
 const sampler = (pid, onOver) => sampleTree(pid, MAX_RSS_KB, onOver)
+// The tracked files of a checkout and their bytes, once per run: the measure the index on disk is set against.
+const sizes = new Map()
+const checkout = dir => sizes.get(dir) ?? sizes.set(dir, checkoutSize(dir)).get(dir)
 
 // --- accio phases: `accio index` under /usr/bin/time -l
 async function accioIndex(phase, cwd, {home = ACCIO_HOME, env: extra = {}} = {}) {
@@ -69,7 +74,7 @@ async function accioIndex(phase, cwd, {home = ACCIO_HOME, env: extra = {}} = {})
     tool: 'accio', phase, cwd, exit: code, killed, wallMs, load: [load0, loadavg()[0]],
     userS: num(/([\d.]+)\s+user/), sysS: num(/([\d.]+)\s+sys/), maxRssOfOneProcess: num(/(\d+)\s+maximum resident set size/),
     peakTreeRssKb: mem.peakRssKb, rssSamples: mem.samples,
-    homeBytes: duBytes(home), stats: stats.slice(0, 6000), env: extra,
+    homeBytes: duBytes(home), parts: diskParts(home, accioPart), checkout: checkout(cwd), stats: stats.slice(0, 6000), env: extra,
   }
 }
 
@@ -127,7 +132,7 @@ async function fspSession(phase, folders, {waitSymbols = true} = {}) {
     initMs, folderReadyMs, symbolsReadyMs, indexReady: [...ready.values()], readyLines,
     cpuS, peakTreeRssKb: mem.peakRssKb, rssSamples: mem.samples,
     status: last, statusSamples: statusLog.filter((_, i) => i % 5 === 0),
-    dataDirBytes: duBytes(FSP_DATA),
+    dataDirBytes: duBytes(FSP_DATA), parts: diskParts(FSP_DATA, fspPart), checkout: checkout(folders[0].uri.replace(/^file:\/\//, '')),
   }
 }
 

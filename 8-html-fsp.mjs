@@ -8,6 +8,7 @@ import {join} from 'node:path'
 import {parseArgs} from 'node:util'
 import {readJsonl} from './lib/jsonl.mjs'
 import {median, quantile} from './lib/stats.mjs'
+import {partBytes} from './lib/disk.mjs'
 
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
@@ -51,6 +52,7 @@ const pc = v => (v == null ? '–' : `${Math.round(100 * v)}%`)
 const fms = v => (v == null ? '–' : v >= 1000 ? `${(v / 1000).toFixed(1)} s` : v >= 10 ? `${v.toFixed(0)} ms` : `${v.toFixed(1)} ms`)
 const fsec = v => (v == null ? '–' : `${v >= 10 ? v.toFixed(0) : v.toFixed(1)} s`)
 const fbytes = b => (b == null ? '–' : b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GiB` : `${Math.max(1, Math.round(b / 2 ** 20))} MiB`)
+const fsmall = b => (b == null ? '–' : b >= 1024 ? `${(b / 1024).toFixed(1)} KiB` : `${Math.round(b)} B`)
 const ratio = (a, b) => (a >= b ? a / b : b / a)
 const fx = r => (r >= 10 ? `${r.toFixed(0)}×` : `${r.toFixed(1)}×`)
 const tl = (g, t) => g.tools?.[t]
@@ -66,6 +68,21 @@ const accioFiles = Number(/files\s+(\d+)/.exec(AC.stats)?.[1])
 const accioLibs = read(opts.libs).libraries
 const libFiles = accioFiles - UNIVERSE
 const fspFiles = FC.status?.folders?.[0]?.files
+// The index on disk by what it holds (`parts`, step 7): accio's checkout apart from its libraries, the files of the
+// home every root shares counted to the checkout, and both set against the tracked source of the checkout.
+const AP = AC.parts
+const FP = FC.parts
+const hasParts = !!(AP && FP && (AC.checkout ?? FC.checkout))
+const acLib = partBytes(AP, 'libraries')
+const acCheckout = partBytes(AP, 'checkout') + partBytes(AP, 'shared')
+const acDense = AP?.['checkout.dense'] ?? 0
+const fspAll = partBytes(FP)
+const SRC = AC.checkout ?? FC.checkout
+// The checkout's files in accio's count, from the build without libraries; without that build, the files of the
+// checkout (the universe of the grading), said so on the row.
+const nolibsFiles = Number(/files\s+(\d+)/.exec(B['accio-cold-nolibs']?.stats ?? '')?.[1]) || null
+const checkoutFiles = nolibsFiles ?? UNIVERSE
+const fspDense = FC.capabilities?.semanticSearchProvider?.dense
 const answered = t => t && t.ms != null && t.outcome !== 'unsupported' && t.outcome !== 'error'
 const speed = kinds.map(k => {
   const v = grades.filter(g => g.kind === k && answered(tl(g, 'accio')) && answered(tl(g, 'fsp')))
@@ -97,10 +114,16 @@ const SCORE = [
   {group: 'Build the index', rows: [
     {label: 'Cold build', a: AC.wallMs / 1000, f: readyMs(FC) / 1000, fmt: fsec, better: 'lower', note: `accio also indexes ${accioLibs.toLocaleString('en-US')} libraries`},
     {label: 'CPU time', a: (AC.userS + AC.sysS) / 60, f: FC.cpuS / 60, fmt: v => `${v.toFixed(1)} min`, better: 'lower'},
-    {label: 'Index on disk', a: AC.homeBytes, f: FC.dataDirBytes, fmt: fbytes, better: 'lower'},
+    {label: 'Index on disk', a: AC.homeBytes, f: FC.dataDirBytes, fmt: fbytes, better: 'lower', note: hasParts ? `of accio’s, ${fbytes(acLib)} are its libraries` : null},
     {label: 'Peak memory while building', a: AC.peakTreeRssKb * 1024, f: FC.peakTreeRssKb * 1024, fmt: fbytes, better: 'lower'},
     {label: 'Restart, nothing changed', a: B['accio-noop'].wallMs / 1000, f: readyMs(B['fsp-hot']) / 1000, fmt: fsec, better: 'lower'},
   ]},
+  ...(hasParts ? [{group: 'Index on disk, the checkout alone', rows: [
+    {label: 'Index of the checkout', a: acCheckout, f: fspAll, fmt: fbytes, better: 'lower', note: 'accio less its libraries; the files its home shares count here'},
+    {label: 'Less accio’s embeddings', a: acCheckout - acDense, f: fspAll, fmt: fbytes, better: 'lower', note: fspDense === false ? 'FSP builds none (dense: false)' : 'the rows of semantic search'},
+    {label: 'Share of the source', a: acCheckout / SRC.bytes, f: fspAll / SRC.bytes, fmt: v => `${Math.round(100 * v)}%`, better: 'lower', note: `of ${fbytes(SRC.bytes)} in ${num(SRC.files)} tracked files`},
+    {label: 'Per indexed file', a: acCheckout / checkoutFiles, f: fspAll / fspFiles, fmt: fsmall, better: 'lower', note: nolibsFiles ? `accio indexes ${num(checkoutFiles)} files, FSP ${num(fspFiles)}` : `accio per file of the checkout (${num(checkoutFiles)}), FSP per file it indexes (${num(fspFiles)})`},
+  ]}] : []),
   {group: 'Add a worktree', rows: [
     {label: 'Until it is served', a: B['accio-second'].wallMs / 1000, f: readyMs(B['fsp-second']) / 1000, fmt: fsec, better: 'lower', note: 'FSP seeded from the first worktree (copyOf)'},
     {label: 'Disk it adds', a: B['accio-second'].homeBytes - B['accio-noop'].homeBytes, f: B['fsp-second'].dataDirBytes - B['fsp-hot'].dataDirBytes, fmt: fbytes, better: 'lower'},
@@ -121,6 +144,37 @@ const SCORE = [
     {label: 'Declarations outside code found', a: structFound('accio'), f: structFound('fspSymbol'), fmt: v => `${v} of ${structure.length}`, better: 'higher', max: structure.length, note: 'registry keys, extension points, actions, Bazel'},
   ]},
 ]
+
+// What each index holds on disk, part by part: the rows the scorecard sums.
+const PARTS = {
+  accio: [
+    ['checkout.shard', 'Records of the checkout: symbols, imports, call sites'], ['checkout.bm25', 'BM25 documents of the checkout'],
+    ['checkout.dense', 'Embeddings of the checkout (semantic search)'], ['checkout.other', 'Other files of the checkout'],
+    ['shared.history', 'Commit history corpus (search over history), one per repository'], ['shared.token-tables', 'Token tables of the files the index leaves out'],
+    ['shared.models', 'Embedding model'], ['shared.store', 'Store of generations'], ['shared.other', 'Other shared files'],
+    ['libraries.shard', 'Records of the libraries'], ['libraries.bm25', 'BM25 documents of the libraries'], ['libraries.dense', 'Embeddings of the libraries'], ['libraries.other', 'Other files of the libraries'],
+  ],
+  fsp: [['rocks', 'RocksDB store (rocks/)'], ['paths', 'Path table (paths/)'], ['other', 'Other files']],
+}
+function partsTable() {
+  // A part under 0.5% of the source joins one "smaller parts" row of its group; a library is no share of the source.
+  const small = b => b < 0.005 * SRC.bytes
+  const share = (b, ofSource) => (ofSource ? pc(b / SRC.bytes) : '–')
+  const tr = (tool, label, b, ofSource, cls = '') => `<tr${cls}><td>${tool}</td><th scope="row">${esc(label)}</th><td class="r">${fbytes(b)}</td><td class="r">${share(b, ofSource)}</td></tr>`
+  const group = (tool, parts, defs, ofSource, sumLabel, sum) => {
+    const big = defs.filter(([k]) => parts[k] && !small(parts[k]))
+    const rest = defs.filter(([k]) => parts[k] && small(parts[k]))
+    const restBytes = rest.reduce((a, [k]) => a + parts[k], 0)
+    return big.map(([k, label]) => tr(tool, label, parts[k], ofSource)).join('')
+      + (rest.length ? tr(tool, `Smaller parts: ${rest.map(([, l]) => l.replace(/ \(.*\)$/, '').toLowerCase()).join(', ')}`, restBytes, ofSource) : '')
+      + tr(tool, sumLabel, sum, ofSource, ' class="sum"')
+  }
+  return `<details><summary>What each index holds on disk</summary><div class="tw"><table><thead><tr><th>Tool</th><th>Part</th><th class="r">On disk</th><th class="r">Of the source</th></tr></thead><tbody>
+    ${group('accio', AP, PARTS.accio.filter(([k]) => !k.startsWith('libraries')), true, 'The checkout', acCheckout)}
+    ${group('accio', AP, PARTS.accio.filter(([k]) => k.startsWith('libraries')), false, `${accioLibs.toLocaleString('en-US')} libraries, about ${num(libFiles)} files`, acLib)}
+    ${group('FSP', FP, PARTS.fsp, true, 'The checkout', fspAll)}
+  </tbody></table></div><p class="note">The source is the ${num(SRC.files)} tracked files of the checkout, ${fbytes(SRC.bytes)}; each tool also skips some (binary, too large) and accio indexes untracked files too. A file hard-linked between homes counts once, as <code>du</code> counts it. accio’s library shard is the one of <code>@lib/&lt;name&gt;</code>.</p></details>`
+}
 
 function scorecard() {
   const W = 300 // bar track width in px of the SVG
@@ -471,6 +525,7 @@ td code, li code, p code { background: var(--soft); padding: 1px 5px; border-rad
 details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0 16px }
 details > summary { cursor: pointer; padding: 12px 0; font-weight: 500; color: var(--fg2); font-size: 14px }
 details[open] > summary { border-bottom: 1px solid var(--soft); margin-bottom: 8px }
+tr.sum th, tr.sum td { font-weight: 600; border-top: 1px solid var(--line) }
 details > .tw { border: 0; margin: 0 -16px 8px } details ul { margin: 4px 0 16px; padding-left: 20px; display: grid; gap: 8px; font-size: 14px; color: var(--fg2) }
 #tip { position: fixed; z-index: 20; pointer-events: none; background: var(--fg); color: var(--bg); font-size: 12.5px; line-height: 1.4; padding: 7px 10px; border-radius: 6px; max-width: 340px; box-shadow: 0 4px 16px rgba(0,0,0,.18) }
 @media (max-width: 560px) { .score th[scope="row"] { min-width: 150px } h2 { font-size: 20px } }
@@ -490,6 +545,7 @@ details > .tw { border: 0; margin: 0 -16px 8px } details ul { margin: 4px 0 16px
   <h2>The scorecard</h2>
   <p class="note">Each row puts both tools on one scale. The last column names the better one and by how much.</p>
   ${scorecard()}
+  ${hasParts ? partsTable() : ''}
   <p class="note">accio’s build covers more: the checkout plus the sources and class files of ${accioLibs.toLocaleString('en-US')} libraries the project uses (about ${num(libFiles)} files more; ${num(accioFiles)} in all against FSP’s ${num(fspFiles)}). FSP indexes the checkout only. A search time for accio includes starting its process (${floor ? fms(floor.p50) : '–'} for a bare <code>accio --version</code>); FSP answers inside a running server.</p>
 </section>
 

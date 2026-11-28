@@ -53,7 +53,7 @@ A finished step leaves `data/fsp-bench/<step>.done.json` with its inputs (HEAD, 
 
 | Step | What it measures |
 | --- | --- |
-| `build` (`7-build.mjs`) | Cold build, restart with nothing changed, a second worktree (accio: the same `ACCIO_HOME`; FSP: `copyOf` names `A`), a cold build of the checkout alone (`ACCIO_NO_LIBS=1`), and resident memory with two worktrees: the accio CLI's watchers, `accio serve`, the FSP server. Time, CPU, peak RSS of the process tree and bytes on disk per phase. A process over `--max-rss-gib` (48) is killed. |
+| `build` (`7-build.mjs`) | Cold build, restart with nothing changed, a second worktree (accio: the same `ACCIO_HOME`; FSP: `copyOf` names `A`), a cold build of the checkout alone (`ACCIO_NO_LIBS=1`), and resident memory with two worktrees: the accio CLI's watchers, `accio serve`, the FSP server. Time, CPU, peak RSS of the process tree and bytes on disk per phase, and what the bytes hold (`lib/disk.mjs`): accio's checkout shards (records, BM25, embeddings), its library shards (`@lib/<name>`, stored as `_lib_*`) and the files its home shares (commit history, token tables, model); FSP's `rocks/` and `paths/`. Each cold phase also records the tracked files and bytes of the checkout, the measure the index is set against. A process over `--max-rss-gib` (48) is killed. |
 | `run` (`4-run.mjs --tools accio,accio-serve,fsp`) | Each query on the accio CLI (a process per query, as an agent runs it), on one `accio serve` process (`lib/accio-serve.mjs`), and on fsp-server (`lib/fsp.mjs`). Timed runs, then a grading pass at limit 500. |
 | `grade` (`5-grade.mjs`) | Recall and precision against the pooled oracle, as for JetBrains MCP. |
 | `structure` (`9-structure.mjs`) | Registry keys, plugin.xml extension points and actions, Starlark functions and Bazel targets: `accio symbol`, FSP `symbolSearch`, and the length of the FSP text answer an agent would read instead. The probes name Ultimate declarations; change `PROBES` for another repository. |
@@ -70,12 +70,14 @@ The self-checks of `15-check.mjs`:
 - **Runs:** every query has one grading record per tool with a known outcome, and the timed runs, unless the tool could not run it.
 - **Meta:** the run starts and ends at one HEAD, with no drifted file and a ready FSP index.
 - **Serve:** `accio serve` answers the same hits as the CLI.
-- **Build:** every phase is present, none was killed, and none lacks its bytes or memory.
+- **Build:** every phase is present, none was killed, and none lacks its bytes or memory; the parts of each index add up to what `du` counted, the cold build with libraries has library shards and the one under `ACCIO_NO_LIBS` has none.
 - **Coverage:** the rows sum to the total.
 - **Versions:** accio and fsp-server have one version across the data files.
 - **Fresh:** the checkout came back clean, and every probe has a time or a stale mark.
 - **Structure:** every probe has its declaration line.
-- **Numbers:** the scorecard shows what the raw data says (build durations, bytes, the median of the timed runs, the counts).
+- **Numbers:** the scorecard shows what the raw data says (build durations, bytes, the index of the checkout alone and its share of the source, the median of the timed runs, the counts).
+
+The index on disk is shown three ways, since accio's total holds what FSP does not index: the totals; the checkout alone (accio less its library shards, with the files its home shares counted to the checkout, and once more less its embeddings, which FSP does not build); and both as a share of the source and per indexed file. The page's "What each index holds on disk" table lists every part.
 
 The rule of the comparison: a query is sent to FSP with its meaning kept (the case rule as `isCaseSensitive`, directory scopes as `dirs`, other scopes as `includes`/`excludes`, a bare accio glob `Foo*` as `**/Foo*`), and nothing is worked around on the client. A query FSP has no request for, or rejects, is a miss for FSP, as an accio miss is for accio.
 

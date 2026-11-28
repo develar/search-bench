@@ -41,6 +41,17 @@ test('build: a killed phase, a failed index and missing phases fail', () => {
   expect(checkBuild(build, {required: ['accio-noop']})).toEqual(['build: no phase accio-noop'])
 })
 
+test('build: the parts add up to du, and the libraries are there exactly when the build took them', () => {
+  const parts = {'checkout.shard': 60, 'libraries.shard': 30, 'shared.history': 10}
+  const accio = {tool: 'accio', wallMs: 1, exit: 0, homeBytes: 100, peakTreeRssKb: 1, parts, checkout: {files: 2, bytes: 20}}
+  expect(checkBuild({'accio-cold': accio}, {required: []})).toEqual([])
+  expect(checkBuild({'accio-cold': {...accio, homeBytes: 200}}, {required: []})).toEqual(['build accio-cold: the parts sum to 100 bytes, du counted 200'])
+  expect(checkBuild({'accio-cold-nolibs': {...accio, env: {ACCIO_NO_LIBS: '1'}}}, {required: []})).toEqual(['build accio-cold-nolibs: 30 bytes of library shards under ACCIO_NO_LIBS'])
+  const noLibs = {...accio, homeBytes: 70, parts: {'checkout.shard': 60, 'shared.history': 10}}
+  expect(checkBuild({'accio-cold': noLibs}, {required: []})).toEqual(['build accio-cold: no library shard among the parts'])
+  expect(checkBuild({'accio-cold': {...accio, checkout: null}}, {required: []})).toEqual(['build accio-cold: no size of the checkout'])
+})
+
 test('coverage rows sum to the total', () => {
   expect(checkCoverage({total: 3, covered: 2, rows: [{calls: 2}, {calls: 1}]})).toEqual([])
   expect(checkCoverage({total: 4, covered: 2, rows: [{calls: 2}, {calls: 1}]}).length).toBe(1)
@@ -69,4 +80,20 @@ test('numbers: the page shows what the data says', () => {
   expect(checkNumbers({numbers, build, runs, grades})).toEqual([])
   numbers[2].a = 60
   expect(checkNumbers({numbers, build, runs, grades})).toEqual(['numbers: Text a shows 60.0 ms, the timed runs say 30.0 ms'])
+})
+
+test('numbers: the index of the checkout and its share of the source come from the parts', () => {
+  const build = {
+    'accio-cold': {wallMs: 2000, homeBytes: 100, parts: {'checkout.shard': 40, 'checkout.dense': 20, 'libraries.shard': 30, 'shared.history': 10}, checkout: {files: 2, bytes: 200}},
+    'fsp-cold': {folderReadyMs: 4000, dataDirBytes: 50, parts: {rocks: 45, paths: 5}},
+  }
+  const runs = [...runsOf('q1', 'accio', 'ok'), ...runsOf('q1', 'fsp', 'ok')]
+  const grades = [{qid: 'q1', kind: 'text', tools: {accio: {}, fsp: {}}}]
+  const numbers = [
+    {label: 'Cold build', a: 2, f: 4}, {label: 'Index on disk', a: 100, f: 50}, {label: 'Queries it could run', a: 1, f: 1},
+    {label: 'Index of the checkout', a: 70, f: 50}, {label: 'Less accio’s embeddings', a: 50, f: 50}, {label: 'Share of the source', a: 0.35, f: 0.25},
+  ]
+  expect(checkNumbers({numbers, build, runs, grades})).toEqual([])
+  numbers[3].a = 100
+  expect(checkNumbers({numbers, build, runs, grades})).toEqual(['numbers: Index of the checkout a shows 100, the data says 70'])
 })
