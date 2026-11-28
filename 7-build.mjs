@@ -8,13 +8,17 @@
 // Output: data/build-fsp.json (one record per phase; a rerun replaces the phases it ran), data/build-fsp/*.log. A build
 // record has `parts`, its index on disk by what it holds (lib/disk.mjs), and `checkout`, the tracked files and bytes;
 // an accio record also has `sizes`, accio's own bytes of each table (`accio stats --sizes`), when the binary has it.
+//
+// Both tools are measured alike: each build phase first reads the checkout it builds (`warm`, so the order of the
+// phases does not decide whose files come from the disk), then runs under `/usr/bin/time -l`, whose rusage counts the
+// CPU of the tool and of every child it waited for, and under a sampler of the RSS of its process tree.
 import {existsSync, mkdirSync, readFileSync, writeFileSync, createWriteStream} from 'node:fs'
 import {join} from 'node:path'
 import {parseArgs} from 'node:util'
 import {loadavg} from 'node:os'
 import {LspStdio} from './lib/lsp-stdio.mjs'
 import {AccioServe} from './lib/accio-serve.mjs'
-import {cpuSeconds, duBytes, sampleTree, treeRssKb} from './lib/proc.mjs'
+import {cpuSeconds, duBytes, killTree, parseTimeL, sampleTree, treeRssKb, warmCheckout} from './lib/proc.mjs'
 import {accioPart, checkoutSize, diskParts, fspPart} from './lib/disk.mjs'
 
 const HERE = import.meta.dir
@@ -53,23 +57,21 @@ async function accioIndex(phase, cwd, {home = ACCIO_HOME, env: extra = {}} = {})
   const log = join(LOGS, `${phase}.log`)
   const env = {...process.env, ACCIO_HOME: home, GIT_OPTIONAL_LOCKS: '0', ACCIO_TIMING: '1', ...extra}
   delete env.ACCIO_IDE
+  const warm = warmCheckout(cwd)
   const t0 = performance.now()
   const load0 = loadavg()[0]
   const p = Bun.spawn(['/usr/bin/time', '-l', opts.accio, 'index'], {cwd, env, stdout: 'pipe', stderr: 'pipe'})
   let killed = null
   const s = sampler(p.pid, kb => {
     killed = `tree RSS ${(kb / 1048576).toFixed(1)} GiB over the limit`
-    p.kill(9)
+    killTree(p.pid, 9)
   })
   const [stdout, stderr] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])
   const code = await p.exited
   const wallMs = performance.now() - t0
   const mem = s.stop()
   writeFileSync(log, stdout + '\n--- stderr\n' + stderr)
-  const num = re => {
-    const m = re.exec(stderr)
-    return m ? Number(m[1]) : null
-  }
+  const rusage = parseTimeL(stderr)
   const stats = Bun.spawnSync([opts.accio, 'stats', '--no-build'], {cwd, env}).stdout.toString()
   // accio's own meter of its index (`accio stats --sizes`): the bytes of each table by tier (project, library) and
   // archive kind (shard, bm25, dense). A binary without the flag leaves the record without `sizes`.
@@ -82,8 +84,8 @@ async function accioIndex(phase, cwd, {home = ACCIO_HOME, env: extra = {}} = {})
     catch {}
   }
   return {
-    tool: 'accio', phase, cwd, exit: code, killed, wallMs, load: [load0, loadavg()[0]],
-    userS: num(/([\d.]+)\s+user/), sysS: num(/([\d.]+)\s+sys/), maxRssOfOneProcess: num(/(\d+)\s+maximum resident set size/),
+    tool: 'accio', phase, cwd, exit: code, killed, wallMs, load: [load0, loadavg()[0]], warm,
+    userS: rusage?.userS ?? null, sysS: rusage?.sysS ?? null, maxRssOfOneProcess: rusage?.maxRssBytes ?? null,
     peakTreeRssKb: mem.peakRssKb, rssSamples: mem.samples,
     homeBytes: duBytes(home), parts: diskParts(home, accioPart), checkout: checkout(cwd), sizes, stats: stats.slice(0, 6000), env: extra,
   }
@@ -93,9 +95,13 @@ async function accioIndex(phase, cwd, {home = ACCIO_HOME, env: extra = {}} = {})
 async function fspSession(phase, folders, {waitSymbols = true} = {}) {
   const log = createWriteStream(join(LOGS, `${phase}.log`))
   const env = {FSP_DATA_DIR: FSP_DATA}
+  const cwd = folders[0].uri.slice(7)
+  const warm = warmCheckout(cwd)
   const load0 = loadavg()[0]
   const t0 = performance.now()
-  const s = new LspStdio({command: [opts.fsp], cwd: folders[0].uri.slice(7), env})
+  // Under `/usr/bin/time -l`, as `accio index` runs: the rusage at the exit counts the server and its children. The
+  // pid of the client is the one of `time`; the RSS sampler walks the tree below it.
+  const s = new LspStdio({command: ['/usr/bin/time', '-l', opts.fsp], cwd, env})
   let killed = null
   const smp = sampler(s.pid, kb => {
     killed = `tree RSS ${(kb / 1048576).toFixed(1)} GiB over the limit`
@@ -131,17 +137,21 @@ async function fspSession(phase, folders, {waitSymbols = true} = {}) {
     if (at > 4 * 3600_000) break
     await Bun.sleep(at < 10000 ? 200 : 1000)
   }
-  const cpuS = cpuSeconds(s.pid)
   const mem = smp.stop()
   for (const l of s.stderrLines) log.write(`stderr ${l.line}\n`)
   const readyLines = s.stderrLines.filter(l => /index ready/.test(l.line)).map(l => l.line)
   await s.shutdown()
+  await s.stderrDone
+  // The CPU from the start to the exit; the server idles from the ready index to the shutdown, a few ms of polling.
+  const rusage = parseTimeL(s.stderr)
+  log.write(`rusage ${JSON.stringify(rusage)}\n`)
   log.end()
   return {
-    tool: 'fsp', phase, folders: folders.map(f => f.uri), killed, load: [load0, loadavg()[0]],
+    tool: 'fsp', phase, folders: folders.map(f => f.uri), killed, load: [load0, loadavg()[0]], warm,
     serverInfo: init.serverInfo, capabilities: init.capabilities,
     initMs, folderReadyMs, symbolsReadyMs, indexReady: [...ready.values()], readyLines,
-    cpuS, peakTreeRssKb: mem.peakRssKb, rssSamples: mem.samples,
+    cpuS: rusage ? rusage.userS + rusage.sysS : null, userS: rusage?.userS ?? null, sysS: rusage?.sysS ?? null, maxRssOfOneProcess: rusage?.maxRssBytes ?? null,
+    peakTreeRssKb: mem.peakRssKb, rssSamples: mem.samples,
     status: last, statusSamples: statusLog.filter((_, i) => i % 5 === 0),
     dataDirBytes: duBytes(FSP_DATA), parts: diskParts(FSP_DATA, fspPart), checkout: checkout(folders[0].uri.replace(/^file:\/\//, '')),
   }

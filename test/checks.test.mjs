@@ -32,18 +32,22 @@ test('serve answers what the CLI answers', () => {
 })
 
 test('build: a killed phase, a failed index and missing phases fail', () => {
-  const accio = {tool: 'accio', wallMs: 1, exit: 0, homeBytes: 1, peakTreeRssKb: 1}
-  const fsp = {tool: 'fsp', initMs: 1, symbolsReadyMs: 2, dataDirBytes: 1, peakTreeRssKb: 1}
+  const measured = {warm: {files: 3, ms: 1}, userS: 1, sysS: 1}
+  const accio = {tool: 'accio', wallMs: 1, exit: 0, homeBytes: 1, peakTreeRssKb: 1, ...measured}
+  const fsp = {tool: 'fsp', initMs: 1, symbolsReadyMs: 2, dataDirBytes: 1, peakTreeRssKb: 1, ...measured, cpuS: 2}
   const build = {'accio-cold': accio, 'fsp-cold': fsp}
   expect(checkBuild(build, {required: ['accio-cold', 'fsp-cold']})).toEqual([])
   expect(checkBuild({...build, 'accio-cold': {...accio, exit: 1}}, {required: []})).toEqual(['build accio-cold: accio index exit 1'])
   expect(checkBuild({...build, 'fsp-cold': {...fsp, killed: 'rss'}}, {required: []})).toEqual(['build fsp-cold: killed (rss)'])
   expect(checkBuild(build, {required: ['accio-noop']})).toEqual(['build: no phase accio-noop'])
+  // Both tools are measured alike: a warm checkout, and the CPU from /usr/bin/time.
+  expect(checkBuild({...build, 'fsp-cold': {...fsp, warm: undefined}}, {required: []})).toEqual(['build fsp-cold: the checkout was not read before the build'])
+  expect(checkBuild({...build, 'fsp-cold': {...fsp, userS: null}}, {required: []})).toEqual(['build fsp-cold: no CPU time from /usr/bin/time'])
 })
 
 test('build: the parts add up to du, and the libraries are there exactly when the build took them', () => {
   const parts = {'checkout.shard': 60, 'libraries.shard': 30, 'shared.history': 10}
-  const accio = {tool: 'accio', wallMs: 1, exit: 0, homeBytes: 100, peakTreeRssKb: 1, parts, checkout: {files: 2, bytes: 20}}
+  const accio = {tool: 'accio', wallMs: 1, exit: 0, homeBytes: 100, peakTreeRssKb: 1, warm: {files: 2, ms: 1}, userS: 1, sysS: 1, parts, checkout: {files: 2, bytes: 20}}
   expect(checkBuild({'accio-cold': accio}, {required: []})).toEqual([])
   expect(checkBuild({'accio-cold': {...accio, homeBytes: 200}}, {required: []})).toEqual(['build accio-cold: the parts sum to 100 bytes, du counted 200'])
   expect(checkBuild({'accio-cold-nolibs': {...accio, env: {ACCIO_NO_LIBS: '1'}}}, {required: []})).toEqual(['build accio-cold-nolibs: 30 bytes of library shards under ACCIO_NO_LIBS'])
@@ -108,7 +112,7 @@ test('build: accio’s own meter fits the files of its tier', () => {
     {tier: 'project', kind: 'dense', archives: 2, payload: 49_000, other: 0, tables: [{name: 'vectors', bytes: 49_000}]},
     {tier: 'library', kind: 'shard', archives: 1, payload: 29_000, other: 0, tables: [{name: 'symbols', bytes: 29_000}]},
   ]
-  const accio = {tool: 'accio', wallMs: 1, exit: 0, homeBytes: 180_000, peakTreeRssKb: 1, parts, sizes, checkout: {files: 1, bytes: 1}}
+  const accio = {tool: 'accio', wallMs: 1, exit: 0, homeBytes: 180_000, peakTreeRssKb: 1, warm: {files: 1, ms: 1}, userS: 1, sysS: 1, parts, sizes, checkout: {files: 1, bytes: 1}}
   expect(checkBuild({'accio-cold': accio}, {required: []})).toEqual([])
   // A library shard counted as the checkout's: the project payload no longer fits its files.
   const swapped = {...accio, parts: {'checkout.shard': 70_000, 'checkout.dense': 50_000, 'libraries.shard': 60_000}}
