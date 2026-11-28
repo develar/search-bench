@@ -157,7 +157,20 @@ const STEPS = [
 ]
 // A step that stopped half way leaves part of its output: `run` resumes at the first query without a `done` record
 // (the records of a query it was in are dropped), `build` runs the phases it has no record of. `--force` starts over.
+// Only the same measurement resumes: `<step>.started.json` names the checkout, the versions and the state of the one
+// that wrote the output, and output of another (an older run in the same `--data`) is refused, never mixed in.
+const measurement = {head: pre.head, accio: pre.accio, fsp: pre.fsp, state: STATE}
+function ownOutput(name, file) {
+  if (opts.force || !existsSync(file)) return
+  const started = join(MARKS, `${name}.started.json`)
+  const was = existsSync(started) ? JSON.parse(readFileSync(started, 'utf8')) : null
+  if (JSON.stringify(was) !== JSON.stringify(measurement)) {
+    throw new Error(`${file} holds the output of ${was ? `another measurement (${JSON.stringify(was)})` : 'a run without a start record'}: pass a fresh --data (and --state), or --force to start over`)
+  }
+}
 function prepare(name, argv) {
+  if (name === 'run') ownOutput(name, D('runs-fsp.jsonl'))
+  if (name === 'build') ownOutput(name, D('build-fsp.json'))
   if (name === 'run') {
     const runs = D('runs-fsp.jsonl')
     if (opts.force) rmSync(runs, {force: true})
@@ -207,6 +220,7 @@ for (const [name, argv] of STEPS) {
   prepare(name, argv)
   console.log(`\n> ${name}: bun ${argv.join(' ')}`)
   if (opts['dry-run']) continue
+  writeFileSync(join(MARKS, `${name}.started.json`), JSON.stringify(measurement))
   const t0 = performance.now()
   const p = Bun.spawnSync(['bun', join(HERE, argv[0]), ...argv.slice(1)], {cwd: HERE, env: {...process.env, ...ENV}, stdout: 'inherit', stderr: 'inherit'})
   if (p.exitCode !== 0) {
