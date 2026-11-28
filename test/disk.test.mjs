@@ -48,3 +48,23 @@ test('the size of a checkout is its tracked files', () => {
   git('add', 'a.kt', 'b.txt')
   expect(checkoutSize(dir)).toEqual({files: 2, bytes: 8 + 12})
 })
+
+test('an accio home by job: the tables placed, the bytes on disk kept', async () => {
+  const {accioJobs, partBytes} = await import('../lib/disk.mjs')
+  const parts = {'checkout.shard': 1100, 'checkout.bm25': 300, 'checkout.dense': 500, 'libraries.shard': 400, 'shared.history': 50, 'shared.token-tables': 20, 'shared.models': 30}
+  const sizes = [
+    {tier: 'project', kind: 'shard', archives: 1, payload: 1000, other: 100, tables: [{name: 'tok_postings', bytes: 600}, {name: 'occurrences.bytes', bytes: 300}]},
+    {tier: 'project', kind: 'dense', archives: 1, payload: 500, other: 0, tables: [{name: 'vectors', bytes: 500}]},
+  ]
+  const {jobs, split, unplaced} = accioJobs({parts, sizes})
+  expect(split).toBe(true)
+  expect(unplaced).toEqual([])
+  // shard: 700/1000 search, 300/1000 structure of 1100 on disk; bm25 has no meter here and goes to search whole.
+  expect(jobs).toEqual({same: 770 + 300 + 20, structure: 330, embeddings: 530, libraries: 400, history: 50})
+  expect(Object.values(jobs).reduce((a, b) => a + b, 0)).toBe(partBytes(parts))
+  const unknown = accioJobs({parts, sizes: [{...sizes[0], tables: [...sizes[0].tables, {name: 'new_table', bytes: 1}]}]})
+  expect(unknown.unplaced).toEqual(['shard new_table'])
+  const old = accioJobs({parts})
+  expect(old.split).toBe(false)
+  expect(old.jobs.records).toBe(1100)
+})
