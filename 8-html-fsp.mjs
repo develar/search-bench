@@ -160,9 +160,9 @@ const ROWS = {
     ]}] : []),
   ],
   speed: [
-    {group: 'Answer a search (median)', rows: speed.map(s => ({label: KIND[s.k], title: `${KIND[s.k]} search, median`, a: s.accio.p50, f: s.fsp.p50, fmt: fms, better: 'lower', says: hasServe ? null : `faster ${KIND[s.k].toLowerCase()} search`, note: s.k === 'text' ? 'accio as an agent runs it: a process per query' : null}))},
     ...(hasServe ? [{group: 'Answer a search, server to server (median)', rows: serveSpeed.map(s => ({label: `${KIND[s.k]}, accio serve`, title: `${KIND[s.k]} search, median`, a: s.serve.p50, f: s.fsp.p50, fmt: fms, better: 'lower', says: `faster ${KIND[s.k].toLowerCase()} search server to server`, note: s.k === 'text' ? 'one accio serve process, as FSP is one server' : null}))
       .concat(B['accio-serve-resident'] ? [{label: 'Memory, two worktrees, accio serve', a: B['accio-serve-resident'].two.rssKb * 1024, f: B['fsp-resident'].two.rssKb * 1024, fmt: fbytes, better: 'lower'}] : [])}] : []),
+    {group: 'Answer a search (median)', rows: speed.map(s => ({label: KIND[s.k], title: `${KIND[s.k]} search, median`, a: s.accio.p50, f: s.fsp.p50, fmt: fms, better: 'lower', says: hasServe ? null : `faster ${KIND[s.k].toLowerCase()} search`, note: s.k === 'text' ? 'accio as an agent runs it: a process per query' : null}))},
   ],
   answers: [
     {group: 'Answers', rows: [
@@ -205,8 +205,8 @@ const SUMMARY = [
   {group: 'Build the index', href: '#build', rows: ['Cold build', 'Peak memory while building', 'Restart, nothing changed'].map(rowOf)},
   {group: 'Add a worktree', href: '#build', rows: ['Until it is served', 'Disk it adds'].map(rowOf)},
   ...(FRESH_ROWS.length ? [{group: 'When files change', href: '#fresh', rows: FRESH_ROWS}] : []),
-  {group: 'Speed as an agent runs it: a process per query', href: '#speed', rows: ['Text', 'Symbol'].map(rowOf)},
   ...(hasServe ? [{group: 'Speed server to server: one accio serve process', href: '#speed', rows: ['Text, accio serve', 'Symbol, accio serve'].map(rowOf)}] : []),
+  {group: 'Speed as an agent runs it: a process per query', href: '#speed', rows: ['Text', 'Symbol'].map(rowOf)},
   {group: 'Answers', href: '#answers', rows: ['Text and regex recall', 'Declarations outside code found', ...(LIB_ROW ? ['Library declarations found'] : [])].map(rowOf)},
 ]
 
@@ -926,9 +926,9 @@ a.s { cursor: pointer }
     <h3>How fast each query was answered</h3>
     <p class="note">Every dot is one of the agents’ queries: the median of ${REPS} runs after a warm-up, at the limit the agent asked for. The black tick is the median of the kind. Hover a dot for the query.</p>
     ${hasServe ? tabset('speed-forms', [
-      ['As an agent runs it (CLI)', `<div class="legend"><span><span class="key k-accio"></span>accio CLI, a process per query</span><span><span class="key k-fsp"></span>FSP</span></div><div class="tw">${strip('accio')}</div>`],
       ['Server to server (accio serve)', `<div class="legend"><span><span class="key k-accio"></span>accio serve, one process</span><span><span class="key k-fsp"></span>FSP</span></div><div class="tw">${strip('accio-serve')}</div>`],
-    ], ['cli', 'serve']) : `<div class="legend"><span><span class="key k-accio"></span>accio CLI, a process per query</span><span><span class="key k-fsp"></span>FSP</span></div><div class="tw">${strip('accio')}</div>`}
+      ['As an agent runs it (CLI)', `<div class="legend"><span><span class="key k-accio"></span>accio CLI, a process per query</span><span><span class="key k-fsp"></span>FSP</span></div><div class="tw">${strip('accio')}</div>`],
+    ], ['serve', 'cli']) : `<div class="legend"><span><span class="key k-accio"></span>accio CLI, a process per query</span><span><span class="key k-fsp"></span>FSP</span></div><div class="tw">${strip('accio')}</div>`}
   </section>
 </div>
 
@@ -980,7 +980,7 @@ a.s { cursor: pointer }
     <div><h3>accio missed matches</h3><ul class="gaps">${gapList(archiveMiss, 'accio')}</ul><p class="note">accio leaves <code>openspec/changes/archive/</code> out unless the scope names it (decision 2026-11-10-openspec-archive-is-history), yet answers <code>complete</code>. Filed as <a href="https://github.com/JetBrains/accio/issues/1312">accio#1312</a>.</p></div>
     <div><h3>FSP could not run</h3><ul class="gaps">${gapList(failed('fsp'), 'fsp')}</ul><p class="note">Sent as the agent wrote them; nothing was worked around on the client.</p></div>
 `],
-    ['Speed tables', `<div class="tw">${speedTable('accio')}</div>${hasServe ? `<div class="tw">${speedTable('accio-serve')}</div>` : ''}`],
+    ['Speed tables', `${hasServe ? `<div class="tw">${speedTable('accio-serve')}</div>` : ''}<div class="tw">${speedTable('accio')}</div>`],
   ], ['method', 'gaps', 'speed-tables'])}
 </div>
 </main>
