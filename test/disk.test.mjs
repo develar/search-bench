@@ -2,7 +2,7 @@ import {expect, test} from 'bun:test'
 import {linkSync, mkdirSync, mkdtempSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {accioPart, checkoutSize, diskParts, fspPart, partBytes} from '../lib/disk.mjs'
+import {accioPart, checkoutSize, diskParts, fspPart, partBytes, tableJob} from '../lib/disk.mjs'
 
 test('an ACCIO_HOME splits into the checkout, the libraries and the shared files', () => {
   expect(accioPart('220c0efe39df7dfa/_-945c9b46-79066210.shard')).toBe('checkout.shard')
@@ -67,4 +67,16 @@ test('an accio home by job: the tables placed, the bytes on disk kept', async ()
   const old = accioJobs({parts})
   expect(old.split).toBe(false)
   expect(old.jobs.records).toBe(1100)
+})
+
+test('a table has the job of what reads it, its sub-tables in accio 0.52 too', () => {
+  expect(tableJob('shard', 'symbols')).toBe('same')
+  // The overflow of a symbol record is read with the record.
+  expect(tableJob('shard', 'sym_wide')).toBe('same')
+  // The supertypes, subtypes and signature users, as one table (0.51) or as its bits, rank and offsets (0.52).
+  for (const t of ['supers', 'sub_runs', 'sig_runs']) {
+    expect(tableJob('shard', t)).toBe('structure')
+    for (const part of ['bits', 'rank', 'offsets']) expect(tableJob('shard', `${t}.${part}`)).toBe('structure')
+  }
+  expect(tableJob('bm25', 'anything')).toBe('same')
 })
