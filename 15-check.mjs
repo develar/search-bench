@@ -7,7 +7,7 @@ import {existsSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {parseArgs} from 'node:util'
 import {readJsonl} from './lib/jsonl.mjs'
-import {checkBuild, checkCoverage, checkFresh, checkMeta, checkNumbers, checkRuns, checkServeEqualsCli, checkStructure, checkVersions} from './lib/checks.mjs'
+import {checkBuild, checkCoverage, checkFresh, checkMeta, checkNumbers, checkRuns, checkServeEqualsCli, checkStructure, checkSubstitutes, checkVersions} from './lib/checks.mjs'
 
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
@@ -59,13 +59,13 @@ section('structure', structure, () => checkStructure(structure))
 section('coverage', cov, () => checkCoverage(cov))
 section('fresh', fresh, () => checkFresh(fresh))
 section('libs', libs, () => libs.probes.filter(p => p.fsp.error).map(p => `libs ${p.name}: FSP error ${p.fsp.error}`))
-section('capabilities', caps, () => caps.rows.filter(r => !r.missing && !r.parsed).map(r => `capabilities ${r.kind}: the JSON answer did not parse (${r.argv.join(' ')})`))
+section('capabilities', caps, () => [...caps.rows.filter(r => !r.missing && !r.parsed).map(r => `capabilities ${r.kind}: the JSON answer did not parse (${r.argv.join(' ')})`), ...checkSubstitutes(caps)])
 section('numbers', numbers && build && runs && grades, () => checkNumbers({numbers, build, runs, grades, structure}))
 section('versions', true, () => checkVersions([
   {file: 'run-meta-fsp.json', accio: meta?.accioVersion, fsp: meta?.fspVersion},
   {file: 'fresh-fsp.json', accio: fresh?.accioVersion, fsp: fresh?.fspVersion},
   {file: 'libs-fsp.json', accio: libs?.accioVersion},
-  {file: 'capabilities-fsp.json', accio: caps?.accioVersion},
+  {file: 'capabilities-fsp.json', accio: caps?.accioVersion, fsp: caps?.fspVersion},
 ]))
 
 if (skipped.length) console.log(`not checked (no data): ${skipped.join(', ')}`)

@@ -147,7 +147,7 @@ const STEPS = [
   ['facts', ['11-accio-facts.mjs', ...accioArgs, '--floor', D('accio-floor-fsp.json'), '--libs', D('accio-libs-fsp.json')]],
   ['fresh', ['12-fresh.mjs', ...fspArgs, ...accioArgs, '--move', opts.move ?? smoke('HEAD~10000', 'HEAD~50'), '--out', D('fresh-fsp.json'), ...(SMOKE ? ['--wait-ms', '15000'] : [])]],
   ['libs', ['13-libs.mjs', ...fspArgs, ...accioArgs, '--calls', D('calls.jsonl'), '--n', smoke('8', '2'), '--reps', reps, ...(SMOKE ? ['--names', 'kotlinx.coroutines.CoroutineScope'] : []), '--out', D('libs-fsp.json')]],
-  ['capabilities', ['14-capabilities.mjs', ...accioArgs, '--calls', D('calls.jsonl'), '--reps', reps, '--out', D('capabilities-fsp.json')]],
+  ['capabilities', ['14-capabilities.mjs', ...accioArgs, ...fspArgs, '--calls', D('calls.jsonl'), '--reps', reps, ...(SMOKE ? ['--substitutes', 'references:3,implementations:1'] : []), '--out', D('capabilities-fsp.json')]],
   ['html', ['8-html-fsp.mjs', '--build', D('build-fsp.json'), '--grades', D('grades-fsp.jsonl'), '--meta', D('run-meta-fsp.json'), '--runs', D('runs-fsp.jsonl'),
     '--floor', D('accio-floor-fsp.json'), '--libs', D('accio-libs-fsp.json'), '--coverage', D('coverage-fsp.json'), '--structure', D('structure-fsp.json'),
     '--universe', D('universe-fsp.txt'), '--fresh', D('fresh-fsp.json'), '--libs-probes', D('libs-fsp.json'), '--capabilities', D('capabilities-fsp.json'),

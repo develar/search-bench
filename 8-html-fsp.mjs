@@ -571,6 +571,53 @@ function capsSection() {
 </section>`
 }
 
+// --- what the agent does with FSP instead (step 14, `substitutes`): the share of calls with no FSP request counts accio's
+// vocabulary, not the work an agent cannot do with FSP. For `references` and `implementations` the agent searches the
+// name as a word and reads the lines: the lines to read against accio's uses, and the files of accio's answer the text
+// does not hold.
+const SUBS = caps?.substitutes?.length ? caps.substitutes : null
+const subsOf = kind => (SUBS ?? []).filter(r => r.kind === kind)
+function subsAgg(kind) {
+  const v = subsOf(kind)
+  if (!v.length) return null
+  const ratios = v.filter(r => r.accioUses > 0).map(r => r.textLines / r.accioUses)
+  // A search stopped at the cap holds the files of its first lines only: its misses are the cap's, not the method's.
+  // Such a question counts in the lines (as a floor), not in the files the text holds.
+  const done = v.filter(r => !r.text.cut)
+  return {
+    n: v.length, textLines: median(v.map(r => r.textLines)), textFiles: median(v.map(r => r.textFiles)),
+    accioUses: median(v.map(r => r.accioUses)), accioFiles: median(v.map(r => r.accioFiles)), ratio: median(ratios),
+    recall: median(done.filter(r => r.fileRecall != null).map(r => r.fileRecall)), missedIn: done.filter(r => r.missedCount > 0).length, done: done.length,
+    // The questions where the text buries the answer: ten lines or more to read per use accio names, or a stopped search.
+    tenfold: v.filter(r => r.text.cut || (r.accioUses > 0 && r.textLines >= 10 * r.accioUses)).length,
+    cut: v.filter(r => r.text.cut).length, textMs: median(v.map(r => r.text.ms)), accioMs: median(v.map(r => r.accio.ms)),
+  }
+}
+const KINDQ = {references: 'Who uses this name?', implementations: 'Who implements or extends this type?'}
+// One sentence for the Summary: what a missing request costs the agent.
+function subsLead() {
+  const a = subsAgg('references')
+  if (!a) return ''
+  const textMax = caps.substituteMeta?.textMax
+  return `<p class="note"><b>A missing request is work the agent does by hand.</b> The share above counts what FSP has no request for, not what an agent cannot do with FSP: to find the uses of a name it searches the name as text and reads the lines. On ${a.n} sampled <code>references</code> questions of the agents, FSP’s text search returned a median of ${num(a.textLines)} lines in ${num(a.textFiles)} files where accio named ${num(a.accioUses)} uses in ${num(a.accioFiles)} files, ${a.ratio == null ? '' : `${a.ratio >= 10 ? Math.round(a.ratio) : a.ratio.toFixed(1)}× the lines to read. A name used in few places costs little; a common one buries the answer: in ${a.tenfold} of ${a.n} questions the text gave ten lines or more per use, `}${a.cut ? `${a.cut} of the searches stopped at ${num(textMax)} lines, and ` : ''}in ${a.missedIn} of the ${a.done} searches that finished the text left out files of accio’s answer.</p>`
+}
+function subsSection() {
+  if (!SUBS) return ''
+  const m = caps.substituteMeta
+  const aggRows = ['references', 'implementations'].map(k => [k, subsAgg(k)]).filter(([, a]) => a).map(([k, a]) => `<tr><th scope="row">${esc(KINDQ[k])}<span class="sub">${a.n} sampled of ${num(m.kinds[k].distinct)} distinct questions</span></th>
+    <td class="r">${num(a.accioUses)} in ${num(a.accioFiles)}</td><td class="r">${fms(a.accioMs)}</td><td class="r">${num(a.textLines)} in ${num(a.textFiles)}</td><td class="r">${fms(a.textMs)}</td><td class="r">${a.tenfold} of ${a.n}</td><td class="r">${pc(a.recall)}</td><td class="r">${a.missedIn} of ${a.done}${a.cut ? `<span class="sub">${a.cut} stopped at ${num(m.textMax)} lines</span>` : ''}</td></tr>`).join('')
+  const rows = SUBS.map(r => `<tr><th scope="row"><code>${esc(String(r.q).slice(0, 60))}</code>${r.scopes.length ? `<span class="sub">in ${esc(r.scopes.join(' ').slice(0, 60))}</span>` : ''}<span class="sub">${esc(r.kind)}</span></th>
+    <td class="r">${num(r.accioUses)} in ${num(r.accioFiles)}${r.libHits ? `<span class="sub">+${num(r.libHits)} in libraries</span>` : ''}</td><td class="r">${num(r.textLines)}${r.text.cut ? '+' : ''} in ${num(r.textFiles)}</td>
+    <td class="r">${r.text.cut ? `<span class="sub-i">stopped at ${num(m.textMax)}</span>` : pc(r.fileRecall)}</td><td>${r.text.cut ? '–' : r.missedCount ? `<code class="path">${esc(r.missedFiles[0])}</code>${r.missedCount > 1 ? `<span class="sub">and ${r.missedCount - 1} more</span>` : ''}` : '–'}</td></tr>`).join('')
+  return `<section>
+  <h2>What the agent does with FSP instead</h2>
+  <p class="note">FSP has no request for the uses or the subtypes of a name, so an agent with FSP searches the name as a word (<code>textSearch</code>, a case-sensitive <code>\\bname\\b</code> in the scopes of the question) and reads through the lines. The questions are a seeded sample of the agents’ <code>references</code> and <code>implementations</code> calls in the session files, without flags that change what accio answers (${num(Object.values(m.kinds).reduce((n, k) => n + k.withOtherFlags, 0))} calls left out), among those accio still answers on this checkout. accio’s answer is the reference only for which files hold its uses: a line the text finds and accio does not is not counted as wrong, it is a line to read.</p>
+  <div class="tw"><table><thead><tr><th>The agent asks</th><th class="r">accio: uses in files</th><th class="r">accio time</th><th class="r">FSP text: lines in files</th><th class="r">FSP time</th><th class="r">10× the lines or more</th><th class="r">Files of accio’s answer the text holds</th><th class="r">Finished searches that miss some</th></tr></thead><tbody>${aggRows}</tbody></table></div>
+  <p class="note">Medians over the sample; the lines of a search that stopped at ${num(m.textMax)} count as ${num(m.textMax)}, so a median with such searches is a floor. The files held are counted over the searches that finished. The text misses a use written another way: a Kotlin property (<code>virtualFile</code> for <code>getVirtualFile</code>), an alias, an override reached through a supertype. accio’s uses in libraries are left out: FSP indexes the checkout only.</p>
+  <details><summary>Every question</summary><div class="tw"><table><thead><tr><th>Question</th><th class="r">accio: uses in files</th><th class="r">FSP text: lines in files</th><th class="r">Files held</th><th>A file the text misses</th></tr></thead><tbody>${rows}</tbody></table></div></details>
+</section>`
+}
+
 // --- the gaps, as short lists
 const gapList = (list, t) => list.map(g => {
   const x = tl(g, t)
@@ -890,6 +937,7 @@ a.s { cursor: pointer }
     <div class="card">
       <div class="legend"><span><span class="key k-both"></span>both tools have a request</span><span><span class="key k-accio"></span>only accio</span></div>
       ${reachBlocks()}
+      ${subsLead()}
       ${caps ? capsBrief() : ''}
       <a class="more" href="#beyond">What else accio answers<span aria-hidden="true"> →</span></a>
     </div>
@@ -963,8 +1011,9 @@ a.s { cursor: pointer }
     <div class="legend"><span><span class="key both"></span>both tools have a request</span><span><span class="key k-accio"></span>only accio</span></div>
     <div class="tw">${R.svg}</div>
     <details><summary>Show the numbers</summary><div class="tw">${R.table}</div></details>
-    <p class="note">These are calls made to accio, so they show what agents use, not what FSP would be asked for if it were the only tool. FSP’s semantic search ranks by BM25 alone in this release (no embedding model).</p>
+    <p class="note"><b>This is the share of accio’s vocabulary that FSP has no request for, not the share of work an agent cannot do with FSP.</b> These are calls made to accio, so they show what agents use, not what FSP would be asked for if it were the only tool: without <code>references</code> the agent searches the name as text and reads the lines${SUBS ? ', which the next part measures' : ''}. FSP’s semantic search ranks by BM25 alone in this release (no embedding model).</p>
   </section>
+  ${subsSection().replace(/<h2>/g, '<h3>').replace(/<\/h2>/g, '</h3>')}
   ${libsSection().replace(/<h2>/g, '<h3>').replace(/<\/h2>/g, '</h3>')}
   ${capsSection().replace(/<h2>/g, '<h3>').replace(/<\/h2>/g, '</h3>')}
 </div>

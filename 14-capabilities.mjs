@@ -5,12 +5,21 @@
 // Then the commands no agent call names: `unused` over the directory of a references hit, `modules` of that
 // directory, `diff` of the last commit, and a `symbol` answered from an older revision (`--ref`).
 //
-// Usage: BENCH_REPO=<worktree> ACCIO_HOME=<home> bun 14-capabilities.mjs [--per-kind 1] [--out data/capabilities-fsp.json]
+// With `--fsp`, also what the agent does with FSP instead (`substitutes`, lib/substitute.mjs): for a seeded sample of the
+// agents' `references` and `implementations` calls, accio's answer against FSP's text search for the name as a word,
+// the lines the agent would read and the files of accio's answer that the text does not hold.
+//
+// Usage: BENCH_REPO=<worktree> ACCIO_HOME=<home> bun 14-capabilities.mjs [--per-kind 1] [--fsp <fsp-server> --fsp-data <dir>]
+//          [--substitutes references:30,implementations:10] [--out data/capabilities-fsp.json]
 import {writeFileSync} from 'node:fs'
 import {dirname, join} from 'node:path'
 import {parseArgs} from 'node:util'
 import {readJsonl} from './lib/jsonl.mjs'
 import {REPO} from './lib/universe.mjs'
+import {LspStdio} from './lib/lsp-stdio.mjs'
+import {fspReady} from './lib/proc.mjs'
+import {rng, sample} from './lib/stats.mjs'
+import {substituteRequest, substituteScore} from './lib/substitute.mjs'
 
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
@@ -21,6 +30,11 @@ const {values: opts} = parseArgs({
     tries: {type: 'string', default: '10'},
     reps: {type: 'string', default: '3'},
     ref: {type: 'string', default: 'HEAD~1000'},
+    fsp: {type: 'string'},
+    'fsp-data': {type: 'string'},
+    substitutes: {type: 'string', default: 'references:30,implementations:10'},
+    seed: {type: 'string', default: '7'},
+    'text-max': {type: 'string', default: '5000'},
     out: {type: 'string', default: join(HERE, 'data/capabilities-fsp.json')},
   },
 })
@@ -122,6 +136,83 @@ if (refHit) {
   }
 }
 
-const out = {at: new Date().toISOString(), repo: REPO, accioVersion: Bun.spawnSync([opts.accio, '--version']).stdout.toString().trim(), rows}
+// --- the substitute with FSP: a text search for the name, on a seeded sample of the agents' calls
+const substitutes = []
+let substituteMeta = null
+if (opts.fsp) {
+  if (!opts['fsp-data']) throw new Error('--fsp needs --fsp-data')
+  const fsp = new LspStdio({command: [opts.fsp], cwd: REPO, env: {FSP_DATA_DIR: opts['fsp-data']}})
+  await fsp.initialize({searchFolders: [{uri: 'file://' + REPO, name: 'repo'}]})
+  await fspReady(fsp)
+  const rel = u => decodeURIComponent(u.replace(/^file:\/\//, '')).slice(REPO.length + 1)
+  const med = v => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)]
+  const TEXT_MAX = Number(opts['text-max'])
+  // Flags that change what accio answers have no counterpart in one text search: such calls stay out, and are counted.
+  const KEEP = new Set(['--limit', '--format', '--plain', '--files'])
+  const rand = rng(Number(opts.seed))
+  substituteMeta = {seed: Number(opts.seed), textMax: TEXT_MAX, kinds: {}}
+  for (const spec of opts.substitutes.split(',').filter(Boolean)) {
+    const [kind, n] = spec.split(':')
+    const all = calls.filter(c => c.kind === kind)
+    const plain = all.filter(c => Object.keys(c.args.flags ?? {}).every(f => KEEP.has(f)))
+    const seen = new Set()
+    const distinct = plain.filter(c => {
+      const k = c.args.q + '\0' + (c.args.scope ?? []).join('\0')
+      return !seen.has(k) && seen.add(k)
+    })
+    const meta = substituteMeta.kinds[kind] = {calls: all.length, withOtherFlags: all.length - plain.length, distinct: distinct.length, asked: 0, noLongerAnswered: 0, noForm: 0}
+    for (const c of sample(distinct, distinct.length, rand)) {
+      if (meta.asked >= Number(n)) break
+      const req = substituteRequest(c.args.q, c.args.scope, REPO, TEXT_MAX)
+      if (req.unsupported) {
+        meta.noForm++
+        continue
+      }
+      const argv = [kind, c.args.q, ...(c.args.scope ?? []).flatMap(s => ['--scope', s]), '--limit', '500', '--format', 'json']
+      const ams = []
+      let data = null
+      for (let i = 0; i <= Number(opts.reps); i++) {
+        const t0 = performance.now()
+        const out = Bun.spawnSync([opts.accio, ...argv], {cwd: REPO, env: ENV}).stdout.toString()
+        if (i > 0) ams.push(performance.now() - t0)
+        try {
+          data = JSON.parse(out)
+        }
+        catch {
+          data = null
+        }
+      }
+      const obj = Array.isArray(data) ? data[0] : data
+      const hits = obj?.hits ?? []
+      // A name that left the checkout since the call proves nothing about the substitute.
+      if (!hits.length) {
+        meta.noLongerAnswered++
+        continue
+      }
+      meta.asked++
+      const fms = []
+      let res = null
+      for (let i = 0; i <= Number(opts.reps); i++) {
+        const r = await fsp.request(req.method, req.params, 120_000)
+        if (i > 0) fms.push(r.ms)
+        res = r
+      }
+      const results = res.result?.results ?? []
+      const score = substituteScore(hits, results, rel)
+      substitutes.push({
+        kind, q: c.args.q, scopes: c.args.scope ?? [], fromSession: c.session, request: req.params,
+        accio: {ms: med(ams), quality: obj?.quality ?? null, complete: obj?.complete ?? null, total: obj?.total ?? null},
+        text: {ms: med(fms), cut: !!res.result?.limitHit, bytes: Buffer.byteLength(JSON.stringify(res.result ?? null)), error: res.error?.message ?? null},
+        ...score,
+      })
+      const r = substitutes.at(-1)
+      console.log(`substitute ${kind.padEnd(16)} ${JSON.stringify(c.args.q).slice(0, 44).padEnd(46)} accio ${r.accioUses} uses in ${r.accioFiles} files; text ${r.textLines}${r.text.cut ? '+' : ''} lines in ${r.textFiles} files, holds ${r.fileRecall == null ? '–' : Math.round(100 * r.fileRecall) + '%'} of accio's files`)
+    }
+  }
+  await fsp.shutdown()
+}
+
+const out = {at: new Date().toISOString(), repo: REPO, accioVersion: Bun.spawnSync([opts.accio, '--version']).stdout.toString().trim(), rows, substitutes, substituteMeta,
+  fspVersion: opts.fsp ? Bun.spawnSync([opts.fsp, '--version']).stdout.toString().trim() : undefined}
 writeFileSync(opts.out, JSON.stringify(out, null, 1))
 console.log(`→ ${opts.out}`)
