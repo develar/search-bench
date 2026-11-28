@@ -10,8 +10,7 @@ import {parseArgs} from 'node:util'
 import {readJsonl} from './lib/jsonl.mjs'
 import {code, fmtBytes, fmtMs, groupBy, mdTable, median, pct, quantile} from './lib/stats.mjs'
 import {globMatcher, scopeMatcher, explicitGlob} from './lib/glob.mjs'
-import {escapeRegex} from './lib/query.mjs'
-import {toJsRegex} from './lib/translate.mjs'
+import {hitDecls, symbolTruth, textTruth} from './lib/grade.mjs'
 import {fileNameCandidates} from './lib/candidates.mjs'
 import {loadUniverse} from './lib/universe.mjs'
 
@@ -54,93 +53,6 @@ const byQ = groupBy(runs.filter(r => r.qid), 'qid')
 const key = h => `${h.file}:${h.line}`
 const answer = (rs, tool, pass) => rs.find(r => r.tool === tool && r.pass === pass)
 
-// --- truth per kind
-function lineStarts(text) {
-  const starts = [0]
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1)
-  return starts
-}
-function lineOf(starts, offset) {
-  let lo = 0
-  let hi = starts.length - 1
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if (starts[mid] <= offset) lo = mid
-    else hi = mid - 1
-  }
-  return lo + 1
-}
-
-function matcherOf(e) {
-  if (e.mode === 'literal') {
-    return {source: escapeRegex(e.q), flags: 'gm' + (e.caseRule === 'insensitive' ? 'i' : '')}
-  }
-  // The grader uses the case rule of the original tool; an inline flag in the pattern wins.
-  const q = e.origin === 'ijproxy' ? e.ijproxy.args.q : e.q
-  return toJsRegex(q, e.caseRule)
-}
-
-function textTruth(e, files) {
-  const m = matcherOf(e)
-  if (!m) return null
-  const re = new RegExp(m.source, m.flags)
-  const truth = new Set()
-  const unreadable = []
-  for (const f of files) {
-    const t = fileText(f)
-    if (t == null) {
-      unreadable.push(f)
-      continue
-    }
-    const starts = lineStarts(t)
-    re.lastIndex = 0
-    let x
-    let guard = 0
-    while ((x = re.exec(t)) && guard++ < 100000) {
-      truth.add(`${f}:${lineOf(starts, x.index)}`)
-      if (x[0].length === 0) re.lastIndex++
-    }
-  }
-  return {truth, unreadable}
-}
-
-const DECL_KEYWORDS = '(?:class|interface|object|enum|record|struct|trait|fun|def|fn|val|var|const|let|type|typealias|func|function|module|impl|macro_rules!)'
-function declLines(text, name, java = true) {
-  const lines = text.split('\n')
-  const out = []
-  const kw = new RegExp(`\\b${DECL_KEYWORDS}\\s+(?:<[^>]*>\\s*)?(?:[\\w.]+\\.)?${escapeRegex(name)}\\b(?!\\.\\w)`)
-  const javaMethod = new RegExp(`^\\s*(?:@\\w+(?:\\([^)]*\\))?\\s+)*(?:(?:public|private|protected|static|final|abstract|synchronized|default|native|override|open|internal|suspend|@\\w+(?:\\([^)]*\\))?)\\s+)*[\\w<>\\[\\],.?][\\w<>\\[\\],.? ]*\\s+${escapeRegex(name)}\\s*\\(`)
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]
-    if (!l.includes(name)) continue
-    if (kw.test(l) || (java && javaMethod.test(l) && !/\b(return|new|throw)\b/.test(l) && !/;\s*$/.test(l))) out.push(i + 1)
-  }
-  return out
-}
-
-function symbolTruth(e, files) {
-  const parts = e.q.split('.')
-  const name = parts.at(-1)
-  const cls = parts.length > 1 ? parts[0] : null
-  const decls = new Map()
-  for (const f of files) {
-    const t = fileText(f)
-    if (t == null) continue
-    if (cls && !new RegExp(`\\b(class|interface|object|enum|struct|trait|impl)\\s+${escapeRegex(cls)}\\b`).test(t)) continue
-    const d = declLines(t, name, f.endsWith('.java'))
-    if (d.length) decls.set(f, d)
-  }
-  return decls
-}
-
-function symbolHitTrue(h, decls) {
-  const d = decls.get(h.file)
-  if (!d || h.line == null) return false
-  const end = h.endLine ?? h.line + 40
-  // The IDE gives the start of the declaration (KDoc, annotations); accio the line of the name.
-  return d.some(x => x >= h.line && x <= Math.min(end, h.line + 40))
-}
-
 // --- grading
 const grades = []
 for (const [qid, rs] of byQ) {
@@ -177,7 +89,7 @@ for (const [qid, rs] of byQ) {
   if (e.kind === 'text' || e.kind === 'regex') {
     const cand = new Set([...files, ...fileNameCandidates(e, universeList)])
     const scoped = [...cand].filter(f => inScope(f) && universe.has(f))
-    const t = textTruth(e, scoped)
+    const t = textTruth(e, scoped, fileText)
     if (!t) g.ungraded = 'pattern does not convert to JS'
     else {
       g.truth = t.truth.size
@@ -246,7 +158,7 @@ for (const [qid, rs] of byQ) {
   }
   else if (e.kind === 'symbol') {
     const cand = new Set([...files, ...fileNameCandidates(e, universeList)])
-    const decls = symbolTruth(e, [...cand].filter(f => universe.has(f)))
+    const decls = symbolTruth(e, [...cand].filter(f => universe.has(f)), fileText)
     const allDecls = [...decls].flatMap(([f, d]) => d.map(x => `${f}:${x}`))
     g.truth = allDecls.length
     for (const tool of TOOLS) {
@@ -256,9 +168,10 @@ for (const [qid, rs] of byQ) {
         // A tool that rejects the query or has no form for it answered nothing: a miss, not a gap in the data.
         if (ans.outcome === 'error' || ans.outcome === 'unsupported') ans = {...ans, hits: [], complete: null}
         const hs = (ans.hits ?? []).filter(h => h.file)
-        const flags = hs.map(h => symbolHitTrue(h, decls))
+        const stands = hs.map(h => hitDecls(tool, h, decls))
+        const flags = stands.map(d => d.length > 0)
         const covered = new Set()
-        for (const h of hs) for (const d of decls.get(h.file) ?? []) if (h.line != null && d >= h.line && d <= Math.min(h.endLine ?? h.line + 40, h.line + 40)) covered.add(`${h.file}:${d}`)
+        hs.forEach((h, i) => stands[i].forEach(d => covered.add(`${h.file}:${d}`)))
         return {
           hits: hs.length, top1: flags[0] ?? false, top5: flags.slice(0, 5).some(Boolean),
           precision: hs.length ? flags.filter(Boolean).length / hs.length : null,
@@ -354,7 +267,7 @@ md.push(mdTable(['origin', 'queries', 'IDE precision', 'accio precision', 'IDE r
 
 h('## Quality: symbol search')
 md.push('Truth: declarations of the exact name (a declaration keyword or a Java method header before the name) in the candidate files.')
-md.push('A hit is true when a declaration line is within 40 lines after the start of the hit: the IDE gives the start of the declaration with its KDoc and annotations.')
+md.push('A hit is true when the line of its name declares the name; accio and FSP (selectionRange) say that line. The IDE gives the start of the declaration with its KDoc and annotations only, so an IDE hit is true when a declaration line is within 40 lines after its start.')
 md.push('')
 md.push(mdTable(['origin', 'queries', 'IDE top-1', 'accio top-1', 'IDE top-5', 'accio top-5', 'IDE precision', 'accio precision', 'IDE recall @500', 'accio recall @500'],
   [...groupBy(grades.filter(g => g.kind === 'symbol'), 'origin')].map(([o, v]) => {
@@ -430,7 +343,7 @@ if (OTHER === 'fsp') {
     ['accio sends snippets, the IDE sends coordinates only. The agent reads the file after an IDE answer.', 'accio prints text for an agent; FSP returns JSON with the matched lines for a client to render. The sizes are not comparable.'],
     ['The IDE matches identifier fragments: it also returns `FooTest` for `Foo`. Its precision counts them as false.', 'Both look up the exact name.'],
     ['- Rider (`dotnet/`): Rider did not run, so ij-proxy ran in single-IDE mode.\n', ''],
-    ['the IDE gives the start of the declaration with its KDoc and annotations', 'FSP gives the start of the declaration with its annotations, accio the line of the name'],
+    [' The IDE gives the start of the declaration with its KDoc and annotations only, so an IDE hit is true when a declaration line is within 40 lines after its start.', ''],
   ]
   for (const [x, y] of fsp) text = text.replace(x, y)
   text = text.replaceAll('JetBrains MCP (ij-proxy)', 'FSP (fsp-server)').replace(/\bIDE\b/g, 'FSP')

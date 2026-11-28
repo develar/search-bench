@@ -62,7 +62,7 @@ test('answers: lines are 1-based, limitHit is a cut, paths are folder-relative',
     {name: 'f', kind: 'function', uri: 'file:///r/a/B.kt', range: {start: {line: 9}, end: {line: 20}}, selectionRange: {start: {line: 10}}},
     {name: 'f', kind: 'function', uri: 'file:///r/a/C.kt', range: {start: {line: 1}, end: {line: 2}}},
   ], total: 2, completeness: 'indexed'}}, [ROOT])
-  expect(sym.hits.map(h => [h.file, h.line, h.nameLine])).toEqual([['a/B.kt', 10, 11], ['a/C.kt', 2, 2]])
+  expect(sym.hits.map(h => [h.file, h.line, h.nameLine])).toEqual([['a/B.kt', 10, 11], ['a/C.kt', 2, null]])
   expect(sym.outcome).toBe('ok')
   const err = fspOutcome(req, {error: {code: -32602, message: 'regex parse error: look-around'}}, [ROOT])
   expect(err.outcome).toBe('unsupported')
