@@ -75,7 +75,7 @@ test('numbers: the page shows what the data says', () => {
   const runs = [...runsOf('q1', 'accio', 'ok', 2, 30), ...runsOf('q1', 'fsp', 'ok', 2, 10)]
   const grades = [{qid: 'q1', kind: 'text', tools: {accio: {}, fsp: {}}}]
   const numbers = [
-    {label: 'Cold build', a: 2, f: 4}, {label: 'Index on disk', a: 10, f: 5}, {label: 'Text', a: 30, f: 10},
+    {label: 'Cold build', a: 2, f: 4}, {label: 'Whole index on disk', a: 10, f: 5}, {label: 'Text', a: 30, f: 10},
     {label: 'Queries it could run', a: 1, f: 1},
   ]
   expect(checkNumbers({numbers, build, runs, grades})).toEqual([])
@@ -83,20 +83,22 @@ test('numbers: the page shows what the data says', () => {
   expect(checkNumbers({numbers, build, runs, grades})).toEqual(['numbers: Text a shows 60.0 ms, the timed runs say 30.0 ms'])
 })
 
-test('numbers: the index of the checkout and its share of the source come from the parts', () => {
+test('numbers: the same job and its share of the source come from the parts and the meter', () => {
   const build = {
-    'accio-cold': {wallMs: 2000, homeBytes: 100, parts: {'checkout.shard': 40, 'checkout.dense': 20, 'libraries.shard': 30, 'shared.history': 10}, checkout: {files: 2, bytes: 200}},
+    'accio-cold': {wallMs: 2000, homeBytes: 100, checkout: {files: 2, bytes: 200},
+      parts: {'checkout.shard': 40, 'checkout.dense': 20, 'libraries.shard': 30, 'shared.history': 10},
+      sizes: [{tier: 'project', kind: 'shard', archives: 1, payload: 40, other: 0, tables: [{name: 'tok_postings', bytes: 30}, {name: 'occurrences.bytes', bytes: 10}]}]},
     'fsp-cold': {folderReadyMs: 4000, dataDirBytes: 50, parts: {rocks: 45, paths: 5}},
   }
   const runs = [...runsOf('q1', 'accio', 'ok'), ...runsOf('q1', 'fsp', 'ok')]
   const grades = [{qid: 'q1', kind: 'text', tools: {accio: {}, fsp: {}}}]
   const numbers = [
-    {label: 'Cold build', a: 2, f: 4}, {label: 'Index on disk', a: 100, f: 50}, {label: 'Queries it could run', a: 1, f: 1},
-    {label: 'Index of the checkout', a: 70, f: 50}, {label: 'Less accio’s embeddings', a: 50, f: 50}, {label: 'Share of the source', a: 0.35, f: 0.25},
+    {label: 'Cold build', a: 2, f: 4}, {label: 'Whole index on disk', a: 100, f: 50}, {label: 'Queries it could run', a: 1, f: 1},
+    {label: 'Same job on disk', a: 30, f: 50}, {label: 'Share of the source', a: 0.15, f: 0.25},
   ]
   expect(checkNumbers({numbers, build, runs, grades})).toEqual([])
-  numbers[3].a = 100
-  expect(checkNumbers({numbers, build, runs, grades})).toEqual(['numbers: Index of the checkout a shows 100, the data says 70'])
+  numbers[3].a = 40
+  expect(checkNumbers({numbers, build, runs, grades})).toEqual(['numbers: Same job on disk a shows 40, the data says 30'])
 })
 
 test('build: accio’s own meter fits the files of its tier', () => {

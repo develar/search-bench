@@ -62,7 +62,7 @@ A finished step leaves `data/fsp-bench/<step>.done.json` with its inputs (HEAD, 
 | `fresh` (`12-fresh.mjs`) | The time from a write to the first right answer: a function added to a file, a new file, a deleted file, for the FSP server (polled, and with `highWaterMark`), the accio CLI, `accio serve` (without and with `changed`). Then the checkout moved to `HEAD~10000` and back, one tool at a time. The step restores every file and the HEAD it found, and checks both. |
 | `libs` (`13-libs.mjs`) | Names declared in the libraries of the build, from the agent calls whose first accio hit was a library: `accio symbol` against FSP. |
 | `capabilities` (`14-capabilities.mjs`) | The commands FSP has no request for (`references`, `implementations`, `trace`, `impact`, `tests`, `context`, `unused`, `modules`, `diff`, `--ref`), each on a recent question of the agents that still has hits. |
-| `html` (`8-html-fsp.mjs`) | `report/compare-fsp.html`, one standalone page; a section is drawn only when its data exists. `report/compare-fsp.numbers.json` holds the numbers of its scorecard. |
+| `html` (`8-html-fsp.mjs`) | `report/compare-fsp.html`, one standalone page in tabs: Summary (each tool's leads, the index on disk as the same job against FSP plus what only accio keeps, what agents ask), Index on disk (three measures of the same job and every part with its tables), Build and update, Speed, Answers, Beyond FSP, Method. The lede is written from the Summary's rows; a section is drawn only when its data exists. `report/compare-fsp.numbers.json` holds the numbers of every scorecard row. |
 | `check` (`15-check.mjs`, `lib/checks.mjs`) | The self-checks, exit 1 with the list of violations. |
 
 The self-checks of `15-check.mjs`:
@@ -77,7 +77,7 @@ The self-checks of `15-check.mjs`:
 - **Structure:** every probe has its declaration line.
 - **Numbers:** the scorecard shows what the raw data says (build durations, bytes, the index of the checkout alone and its share of the source, the median of the timed runs, the counts).
 
-The index on disk is shown three ways, since accio's total holds what FSP does not index: the totals; the checkout alone (accio less its library shards, with the files its home shares counted to the checkout, and once more less its embeddings, which FSP does not build); and both as a share of the source and per indexed file. The page's "What each index holds on disk" table lists every part, and "Where accio's bytes go" the largest tables by accio's own meter.
+The index on disk is split by what each byte is for (`lib/disk.mjs` `jobTables`): the same job as FSP (text, regex, file and symbol search over the checkout, BM25, token tables) against FSP's whole index, then what only accio keeps (embeddings, libraries, code graph, history), each a block of its own. The split comes from the tables of `accio stats --sizes` scaled to the bytes on disk; a table without a job fails step 15. The whole totals carry no winner: they do not hold the same things.
 
 The rule of the comparison: a query is sent to FSP with its meaning kept (the case rule as `isCaseSensitive`, directory scopes as `dirs`, other scopes as `includes`/`excludes`, a bare accio glob `Foo*` as `**/Foo*`), and nothing is worked around on the client. A query FSP has no request for, or rejects, is a miss for FSP, as an accio miss is for accio.
 
