@@ -1034,7 +1034,7 @@ a.s { cursor: pointer }
         <li><b>Reproduce.</b> <a href="https://github.com/develar/search-bench#fsp--accio">develar/search-bench</a>: <code>bun fsp-bench.mjs --a &lt;worktree&gt; --b &lt;worktree&gt;</code> runs every step, then checks the data and this page’s numbers (step 15).</li>
       </ul></div>`],
     ['Misses, query by query', `  <div class="cols">
-    <div><h3>accio missed matches</h3><ul class="gaps">${gapList(archiveMiss, 'accio')}</ul><p class="note">accio leaves <code>openspec/changes/archive/</code> out unless the scope names it (decision 2026-11-10-openspec-archive-is-history), yet answers <code>complete</code>. Filed as <a href="https://github.com/JetBrains/accio/issues/1312">accio#1312</a>.</p></div>
+    <div><h3>accio missed matches</h3><ul class="gaps">${gapList(archiveMiss, 'accio')}</ul><p class="note">accio leaves <code>openspec/changes/archive/</code> out unless the scope names it (decision 2026-11-10-openspec-archive-is-history), and says so in its note since <a href="https://github.com/JetBrains/accio/issues/1312">accio#1312</a>; its JSON still answers <code>complete</code>, filed as <a href="https://github.com/JetBrains/accio/issues/1467">accio#1467</a>.</p></div>
     <div><h3>FSP could not run</h3><ul class="gaps">${gapList(failed('fsp'), 'fsp')}</ul><p class="note">Sent as the agent wrote them; nothing was worked around on the client.</p></div>
 `],
     ['Speed tables', `${hasServe ? `<div class="tw">${speedTable('accio-serve')}</div>` : ''}<div class="tw">${speedTable('accio')}</div>`],
