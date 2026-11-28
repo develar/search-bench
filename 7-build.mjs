@@ -6,7 +6,8 @@
 // Phases: accio-cold, accio-noop, accio-second, accio-cold-nolibs (ACCIO_NO_LIBS=1 in a home of its own: the same
 // files FSP indexes), fsp-cold, fsp-hot, fsp-second, fsp-resident, accio-resident, accio-serve-resident.
 // Output: data/build-fsp.json (one record per phase; a rerun replaces the phases it ran), data/build-fsp/*.log. A build
-// record has `parts`, its index on disk by what it holds (lib/disk.mjs), and `checkout`, the tracked files and bytes.
+// record has `parts`, its index on disk by what it holds (lib/disk.mjs), and `checkout`, the tracked files and bytes;
+// an accio record also has `sizes`, accio's own bytes of each table (`accio stats --sizes`), when the binary has it.
 import {existsSync, mkdirSync, readFileSync, writeFileSync, createWriteStream} from 'node:fs'
 import {join} from 'node:path'
 import {parseArgs} from 'node:util'
@@ -70,11 +71,21 @@ async function accioIndex(phase, cwd, {home = ACCIO_HOME, env: extra = {}} = {})
     return m ? Number(m[1]) : null
   }
   const stats = Bun.spawnSync([opts.accio, 'stats', '--no-build'], {cwd, env}).stdout.toString()
+  // accio's own meter of its index (`accio stats --sizes`): the bytes of each table by tier (project, library) and
+  // archive kind (shard, bm25, dense). A binary without the flag leaves the record without `sizes`.
+  const sz = Bun.spawnSync([opts.accio, 'stats', '--no-build', '--sizes', '--format', 'json'], {cwd, env})
+  let sizes = null
+  if (sz.exitCode === 0) {
+    try {
+      sizes = JSON.parse(sz.stdout.toString()).sizes ?? null
+    }
+    catch {}
+  }
   return {
     tool: 'accio', phase, cwd, exit: code, killed, wallMs, load: [load0, loadavg()[0]],
     userS: num(/([\d.]+)\s+user/), sysS: num(/([\d.]+)\s+sys/), maxRssOfOneProcess: num(/(\d+)\s+maximum resident set size/),
     peakTreeRssKb: mem.peakRssKb, rssSamples: mem.samples,
-    homeBytes: duBytes(home), parts: diskParts(home, accioPart), checkout: checkout(cwd), stats: stats.slice(0, 6000), env: extra,
+    homeBytes: duBytes(home), parts: diskParts(home, accioPart), checkout: checkout(cwd), sizes, stats: stats.slice(0, 6000), env: extra,
   }
 }
 

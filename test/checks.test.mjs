@@ -48,7 +48,8 @@ test('build: the parts add up to du, and the libraries are there exactly when th
   expect(checkBuild({'accio-cold': {...accio, homeBytes: 200}}, {required: []})).toEqual(['build accio-cold: the parts sum to 100 bytes, du counted 200'])
   expect(checkBuild({'accio-cold-nolibs': {...accio, env: {ACCIO_NO_LIBS: '1'}}}, {required: []})).toEqual(['build accio-cold-nolibs: 30 bytes of library shards under ACCIO_NO_LIBS'])
   const noLibs = {...accio, homeBytes: 70, parts: {'checkout.shard': 60, 'shared.history': 10}}
-  expect(checkBuild({'accio-cold': noLibs}, {required: []})).toEqual(['build accio-cold: no library shard among the parts'])
+  expect(checkBuild({'accio-cold': noLibs}, {required: []})).toEqual([])
+  expect(checkBuild({'accio-cold': {...noLibs, stats: 'files 2\nlibraries jdk-openjdk-26.0.2\n'}}, {required: []})).toEqual(['build accio-cold: `stats` lists libraries, but no library shard is among the parts'])
   expect(checkBuild({'accio-cold': {...accio, checkout: null}}, {required: []})).toEqual(['build accio-cold: no size of the checkout'])
 })
 
@@ -96,4 +97,23 @@ test('numbers: the index of the checkout and its share of the source come from t
   expect(checkNumbers({numbers, build, runs, grades})).toEqual([])
   numbers[3].a = 100
   expect(checkNumbers({numbers, build, runs, grades})).toEqual(['numbers: Index of the checkout a shows 100, the data says 70'])
+})
+
+test('build: accio’s own meter fits the files of its tier', () => {
+  const parts = {'checkout.shard': 100_000, 'checkout.dense': 50_000, 'libraries.shard': 30_000}
+  const sizes = [
+    {tier: 'project', kind: 'shard', archives: 2, payload: 95_000, other: 1000, tables: [{name: 'symbols', bytes: 94_000}]},
+    {tier: 'project', kind: 'dense', archives: 2, payload: 49_000, other: 0, tables: [{name: 'vectors', bytes: 49_000}]},
+    {tier: 'library', kind: 'shard', archives: 1, payload: 29_000, other: 0, tables: [{name: 'symbols', bytes: 29_000}]},
+  ]
+  const accio = {tool: 'accio', wallMs: 1, exit: 0, homeBytes: 180_000, peakTreeRssKb: 1, parts, sizes, checkout: {files: 1, bytes: 1}}
+  expect(checkBuild({'accio-cold': accio}, {required: []})).toEqual([])
+  // A library shard counted as the checkout's: the project payload no longer fits its files.
+  const swapped = {...accio, parts: {'checkout.shard': 70_000, 'checkout.dense': 50_000, 'libraries.shard': 60_000}}
+  expect(checkBuild({'accio-cold': swapped}, {required: []})).toEqual([
+    'build accio-cold: accio counts 95000 bytes of project shard in 2 archives, the files hold 70000',
+    'build accio-cold: accio counts 29000 bytes of library shard in 1 archives, the files hold 60000',
+  ])
+  const unmetered = {...accio, homeBytes: 180_000 + 2 ** 21, parts: {...parts, 'checkout.bm25': 2 ** 21}}
+  expect(checkBuild({'accio-cold': unmetered}, {required: []})).toEqual([`build accio-cold: ${2 ** 21} bytes of project bm25 files that accio does not count`])
 })

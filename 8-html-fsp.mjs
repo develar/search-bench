@@ -176,6 +176,25 @@ function partsTable() {
   </tbody></table></div><p class="note">The source is the ${num(SRC.files)} tracked files of the checkout, ${fbytes(SRC.bytes)}; each tool also skips some (binary, too large) and accio indexes untracked files too. A file hard-linked between homes counts once, as <code>du</code> counts it. accio’s library shard is the one of <code>@lib/&lt;name&gt;</code>.</p></details>`
 }
 
+// accio's own meter of the cold build (`accio stats --sizes`): per tier and archive kind, its largest tables; a table
+// under 1% of all archives joins its group's rest, a group under 0.5% the last row.
+function sizesTable(sizes) {
+  const total = sizes.reduce((a, g) => a + g.payload, 0)
+  const TOP = 4
+  const cell = b => `<td class="r">${fbytes(b)}</td><td class="r">${pc(b / total)}</td>`
+  const groups = sizes.filter(g => g.payload > 0).sort((a, b) => b.payload - a.payload)
+  const big = groups.filter(g => g.payload >= 0.005 * total)
+  const small = groups.filter(g => g.payload < 0.005 * total)
+  const rows = big.map(g => {
+    const top = g.tables.filter(t => t.bytes >= 0.01 * total).slice(0, TOP)
+    const rest = g.payload - top.reduce((a, t) => a + t.bytes, 0)
+    return `<tr class="sum"><th scope="row">${esc(g.tier)} ${esc(g.kind)}</th><td class="r">${num(g.archives)}</td>${cell(g.payload)}</tr>`
+      + top.map(t => `<tr><th scope="row"><code>${esc(t.name)}</code></th><td></td>${cell(t.bytes)}</tr>`).join('')
+      + (rest && top.length ? `<tr><th scope="row">the other tables, root structs and padding</th><td></td>${cell(rest)}</tr>` : '')
+  }).join('') + (small.length ? `<tr class="sum"><th scope="row">${esc(small.map(g => `${g.tier} ${g.kind}`).join(', '))}</th><td class="r">${num(small.reduce((a, g) => a + g.archives, 0))}</td>${cell(small.reduce((a, g) => a + g.payload, 0))}</tr>` : '')
+  return `<details><summary>Where accio’s bytes go, by its own meter</summary><div class="tw"><table><thead><tr><th>Tier and kind, table</th><th class="r">Archives</th><th class="r">Bytes</th><th class="r">Of the archives</th></tr></thead><tbody>${rows}</tbody></table></div><p class="note">From <code>accio stats --sizes</code> after the cold build: the payload of every shard (<code>shard</code>), BM25 (<code>bm25</code>) and embedding (<code>dense</code>) archive, ${fbytes(total)} in all, without the files the home shares; <code>--format json</code> lists every table. Step 15 checks it against the files on disk.</p></details>`
+}
+
 function scorecard() {
   const W = 300 // bar track width in px of the SVG
   const rows = []
@@ -546,6 +565,7 @@ details > .tw { border: 0; margin: 0 -16px 8px } details ul { margin: 4px 0 16px
   <p class="note">Each row puts both tools on one scale. The last column names the better one and by how much.</p>
   ${scorecard()}
   ${hasParts ? partsTable() : ''}
+  ${AC.sizes ? sizesTable(AC.sizes) : ''}
   <p class="note">accio’s build covers more: the checkout plus the sources and class files of ${accioLibs.toLocaleString('en-US')} libraries the project uses (about ${num(libFiles)} files more; ${num(accioFiles)} in all against FSP’s ${num(fspFiles)}). FSP indexes the checkout only. A search time for accio includes starting its process (${floor ? fms(floor.p50) : '–'} for a bare <code>accio --version</code>); FSP answers inside a running server.</p>
 </section>
 

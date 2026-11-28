@@ -10,6 +10,10 @@ test('an ACCIO_HOME splits into the checkout, the libraries and the shared files
   expect(accioPart('220c0efe39df7dfa/_lib__0-e2952951-5db320ec.bm25')).toBe('libraries.bm25')
   expect(accioPart('220c0efe39df7dfa/_lib_jdk-openjdk-26_0_2-8c4d005c-cb7bb853.shard')).toBe('libraries.shard')
   expect(accioPart('220c0efe39df7dfa/data.mdb')).toBe('checkout.other')
+  // A small repository: all libraries in one shard, of the prefix `@lib`.
+  expect(accioPart('f1003f88eee563db/_lib-2f4c29db-8d4fdc22.shard')).toBe('libraries.shard')
+  expect(accioPart('f1003f88eee563db/lib-2f4c29db-8d4fdc22.shard')).toBe('checkout.shard')
+  expect(accioPart('f1003f88eee563db/_library_x-2f4c29db-8d4fdc22.shard')).toBe('checkout.shard')
   expect(accioPart('history/v1/93481e5d/seg-1')).toBe('shared.history')
   expect(accioPart('token-tables/data.mdb')).toBe('shared.token-tables')
   expect(accioPart('barrier')).toBe('shared.other')
@@ -25,9 +29,9 @@ test('a hard-linked file counts once, as du counts it', () => {
   const dir = mkdtempSync(join(tmpdir(), 'disk-'))
   mkdirSync(join(dir, 'aaaaaaaaaaaaaaaa'))
   mkdirSync(join(dir, 'history'))
-  writeFileSync(join(dir, 'aaaaaaaaaaaaaaaa/x-1.shard'), Buffer.alloc(64 * 1024))
-  linkSync(join(dir, 'aaaaaaaaaaaaaaaa/x-1.shard'), join(dir, 'history/x'))
-  writeFileSync(join(dir, 'aaaaaaaaaaaaaaaa/_lib_y-1.shard'), Buffer.alloc(16 * 1024))
+  writeFileSync(join(dir, 'aaaaaaaaaaaaaaaa/x-00000000-00000001.shard'), Buffer.alloc(64 * 1024))
+  linkSync(join(dir, 'aaaaaaaaaaaaaaaa/x-00000000-00000001.shard'), join(dir, 'history/x'))
+  writeFileSync(join(dir, 'aaaaaaaaaaaaaaaa/_lib_y-00000000-00000002.shard'), Buffer.alloc(16 * 1024))
   const parts = diskParts(dir, accioPart)
   const du = Number(Bun.spawnSync(['du', '-sk', dir]).stdout.toString().split(/\s/)[0]) * 1024
   expect(partBytes(parts)).toBe(du)
