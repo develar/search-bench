@@ -38,7 +38,9 @@ for (const c of idea) {
 const dates = idea.map(c => c.tsStart).sort()
 const form = {text: 'textSearch', regex: 'textSearch', file: 'fileSearch', symbol: 'symbolSearch', semantic: 'semanticSearch (BM25 only, no model)'}
 const rows = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([kind, calls]) => ({kind, calls, fsp: form[kind] ?? null}))
-const covered = rows.filter(r => r.fsp && r.kind !== 'semantic').reduce((a, r) => a + r.calls, 0)
+// A call FSP has a request for is covered, whatever that request answers: semantic search is covered, though FSP ranks
+// by BM25 alone; the page counts the same way (both tools have a request). A kind with no request is FSP's gap.
+const covered = rows.filter(r => r.fsp).reduce((a, r) => a + r.calls, 0)
 const out = {
   from: dates[0], to: dates.at(-1), total: idea.length, sessions: new Set(idea.map(c => c.session)).size, rows, covered,
   library: {...library, anyTotal: Object.values(library.any).reduce((a, b) => a + b, 0), firstTotal: Object.values(library.first).reduce((a, b) => a + b, 0)},
