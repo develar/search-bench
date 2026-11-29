@@ -11,7 +11,7 @@ import {lines} from './lib/jsonl.mjs'
 import {accioRefreshNote, findAccioInvocations, parseAccioHeaders, parseAccioTextHits} from './lib/accio-cmd.mjs'
 import {checkoutRoot, repoOf, repoRelative} from './lib/paths.mjs'
 
-const CACHE_VERSION = 8
+const CACHE_VERSION = 9
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
   options: {

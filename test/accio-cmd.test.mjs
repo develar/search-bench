@@ -91,3 +91,11 @@ locate "y" --files: 3 file(s), 9 hit(s), candidates=1 scanned=2 completeness=com
   expect(h.map(x => [x.sub, x.count, x.quality, x.complete, x.selfMs])).toEqual([
     ['locate', 12, 'exact', false, 12.5], ['symbol', 2, 'exact', true, 1200], ['locate', 3, null, true, 4]])
 })
+
+test('a flag that takes a value keeps it out of the queries', () => {
+  const {invocations} = findAccioInvocations("accio context 'make X do Y' --bodies 5; accio trace f --max-nodes 40 --max-children 3")
+  expect(invocations[0].queries).toEqual(['make X do Y'])
+  expect(invocations[0].flags['--bodies']).toBe('5')
+  expect(invocations[1].queries).toEqual(['f'])
+  expect(invocations[1].flags).toEqual({'--max-nodes': '40', '--max-children': '3'})
+})
