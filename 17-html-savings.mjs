@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Step 17: the savings of step 16 as tokens and time, scaled from the sample to every call of the sessions, net of
-// what accio itself costs, and the page that shows them (report/savings/index.html, in Russian: it is for the user).
+// what accio itself costs, and the page that shows them (report/savings/index.html).
 //
 // Per sampled call: tokens are bytes over the bytes per token of lib/shell.mjs; a turn rg needs more costs the median
 // pause of the model between a tool result and its next call (step 1's `next.gapMs`) and one more read of the context
@@ -44,7 +44,7 @@ const repos = Object.keys(meta.repos)
 const KINDS = ['text', 'regex', 'file', 'symbol', 'references', 'implementations', 'semantic', 'context', 'trace', 'impact', 'tests']
 const PLAIN = new Set(['text', 'regex', 'file'])
 const KIND_NAME = {
-  text: 'locate (текст)', regex: 'locate --mode regex', file: 'files', symbol: 'symbol', references: 'references',
+  text: 'locate (text)', regex: 'locate --mode regex', file: 'files', symbol: 'symbol', references: 'references',
   implementations: 'implementations', semantic: 'locate --mode semantic', context: 'context', trace: 'trace', impact: 'impact', tests: 'tests',
 }
 
@@ -299,33 +299,33 @@ writeFileSync(opts.json || opts.out.replace(/\.html$/, '.numbers.json'), JSON.st
 
 // --- the page
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c])
-const nf = (x, d = 0) => (x == null || !Number.isFinite(x) ? '–' : x.toLocaleString('ru-RU', {maximumFractionDigits: d, minimumFractionDigits: d}))
+const nf = (x, d = 0) => (x == null || !Number.isFinite(x) ? '–' : x.toLocaleString('en-US', {maximumFractionDigits: d, minimumFractionDigits: d}))
 function ftok(x) {
   if (x == null || !Number.isFinite(x)) return '–'
   const a = Math.abs(x)
   const s = x < 0 ? '−' : ''
-  if (a >= 1e9) return `${s}${nf(a / 1e9, 1)} млрд`
-  if (a >= 1e6) return `${s}${nf(a / 1e6, 1)} млн`
-  if (a >= 1e4) return `${s}${nf(a / 1e3, 0)} тыс.`
+  if (a >= 1e9) return `${s}${nf(a / 1e9, 1)}B`
+  if (a >= 1e6) return `${s}${nf(a / 1e6, 1)}M`
+  if (a >= 1e4) return `${s}${nf(a / 1e3, 0)}k`
   return `${s}${nf(a, 0)}`
 }
 function fdur(ms) {
   if (ms == null || !Number.isFinite(ms)) return '–'
   const s = ms < 0 ? '−' : ''
   const a = Math.abs(ms)
-  if (a >= 3600_000) return `${s}${nf(a / 3600_000, 1)} ч`
-  if (a >= 60_000) return `${s}${nf(a / 60_000, 0)} мин`
-  if (a >= 1000) return `${s}${nf(a / 1000, 1)} с`
-  return `${s}${nf(a, 0)} мс`
+  if (a >= 3600_000) return `${s}${nf(a / 3600_000, 1)} h`
+  if (a >= 60_000) return `${s}${nf(a / 60_000, 0)} min`
+  if (a >= 1000) return `${s}${nf(a / 1000, 1)} s`
+  return `${s}${nf(a, 0)} ms`
 }
 // A range low … high in order; one value when both ends print the same.
 const span2 = (a, b, f) => {
   const [lo, hi] = a <= b ? [a, b] : [b, a]
   return f(lo) === f(hi) ? f(lo) : `${f(lo)} … ${f(hi)}`
 }
-const pctf = x => (x == null ? '–' : `${nf(100 * x, 0)} %`)
-const ci = ([lo, hi], f) => `90 %: ${f(lo)} … ${f(hi)}`
-const fday = ts => new Date(ts).toLocaleDateString('ru-RU', {day: 'numeric', month: 'long'})
+const pctf = x => (x == null ? '–' : `${nf(100 * x, 0)}%`)
+const ci = ([lo, hi], f) => `90%: ${f(lo)} … ${f(hi)}`
+const fday = ts => new Date(ts).toLocaleDateString('en-US', {day: 'numeric', month: 'long'})
 
 // A bar per row on one scale; a negative value (rg was shorter) draws to the left of the zero line in the cost ink.
 function bars(rows, metric, fmt) {
@@ -345,51 +345,51 @@ function kindTable() {
   let group = null
   const out = []
   rows.forEach((r, i) => {
-    const g = PLAIN.has(r.kind) ? 'Обычный поиск: текст, regex, имена файлов' : 'Структурные команды'
+    const g = PLAIN.has(r.kind) ? 'Plain search: text, regex, file names' : 'Structural commands'
     if (g !== group) {
       out.push(`<tr class="grp"><th colspan="7">${g}</th></tr>`)
       group = g
     }
     if (!r.sampled) {
-      out.push(`<tr><th scope="row"><code>${esc(KIND_NAME[r.kind])}</code><span class="sub">${nf(r.calls)} вызовов</span></th><td colspan="6" class="note">нет в выборке: шаг 1 не разобрал ответы этих вызовов, в итоги не входит</td></tr>`)
+      out.push(`<tr><th scope="row"><code>${esc(KIND_NAME[r.kind])}</code><span class="sub">${nf(r.calls)} calls</span></th><td colspan="6" class="note">not sampled: step 1 could not read the answers of these calls; left out of the totals</td></tr>`)
       return
     }
-    out.push(`<tr><th scope="row"><code>${esc(KIND_NAME[r.kind])}</code><span class="sub">${nf(r.calls)} вызовов, в выборке ${r.sampled}</span></th>
+    out.push(`<tr><th scope="row"><code>${esc(KIND_NAME[r.kind])}</code><span class="sub">${nf(r.calls)} calls, ${r.sampled} sampled</span></th>
 <td class="r">${ftok(r.aTokMed)}</td><td class="r">${ftok(r.rgTokMed)}</td><td class="bars">${tb[i]}</td><td class="r">${span2(r.dTokHead, r.dTok, ftok)}</td><td class="r">${nf(r.turnsPer100, 0)}</td><td class="r">${span2(r.dMsLow, r.dMs, fdur)}</td></tr>`)
   })
-  return `<div class="tw"><table class="kt"><thead><tr><th>Команда</th><th class="r">accio<span class="sub">медиана</span></th><th class="r">rg<span class="sub">медиана</span></th><th>Экономия (rg до 100 строк)</th><th class="r">токенов</th><th class="r">ходов rg<span class="sub">на 100 вызовов</span></th><th class="r">время</th></tr></thead><tbody>${out.join('')}</tbody></table></div>`
+  return `<div class="tw"><table class="kt"><thead><tr><th>Command</th><th class="r">accio<span class="sub">median</span></th><th class="r">rg<span class="sub">median</span></th><th>Saved (rg cut at 100 lines)</th><th class="r">tokens</th><th class="r">rg turns<span class="sub">per 100 calls</span></th><th class="r">time</th></tr></thead><tbody>${out.join('')}</tbody></table></div>`
 }
 
 function repoTable() {
-  return `<div class="tw"><table><thead><tr><th>Репозиторий</th><th class="r">вызовов</th><th class="r">токенов в контекст</th><th class="r">перечитывания контекста</th><th class="r">время</th><th class="r">пауза модели, медиана</th></tr></thead><tbody>${perRepo.map(r => `<tr><th scope="row">${esc(r.repo)}<span class="sub">HEAD ${esc(meta.repos[r.repo]?.head?.slice(0, 10))}, в выборке ${r.sampled}</span></th><td class="r">${nf(r.calls)}</td><td class="r">${span2(r.dTokHead, r.dTok, ftok)}</td><td class="r">${span2(r.dRereadHead, r.dReread, ftok)}</td><td class="r">${span2(r.dMsLow, r.dMs, fdur)}</td><td class="r">${fdur(gaps[r.repo])}</td></tr>`).join('')}</tbody></table></div>`
+  return `<div class="tw"><table><thead><tr><th>Repository</th><th class="r">calls</th><th class="r">tokens into context</th><th class="r">context re-reads</th><th class="r">time</th><th class="r">model pause, median</th></tr></thead><tbody>${perRepo.map(r => `<tr><th scope="row">${esc(r.repo)}<span class="sub">HEAD ${esc(meta.repos[r.repo]?.head?.slice(0, 10))}, ${r.sampled} sampled</span></th><td class="r">${nf(r.calls)}</td><td class="r">${span2(r.dTokHead, r.dTok, ftok)}</td><td class="r">${span2(r.dRereadHead, r.dReread, ftok)}</td><td class="r">${span2(r.dMsLow, r.dMs, fdur)}</td><td class="r">${fdur(gaps[r.repo])}</td></tr>`).join('')}</tbody></table></div>`
 }
 
 function costTable() {
   const c = cost
-  return `<div class="tw"><table><thead><tr><th>Расход accio</th><th class="r">токенов в контекст</th><th class="r">перечитывания</th><th class="r">время</th></tr></thead><tbody>
-<tr><th scope="row">Правила accio в префиксе каждого запроса<span class="sub"><code>~/.claude/rules/accio.md</code>: ${nf(c.rules.bytes)} байт ≈ ${nf(c.rules.tokens)} токенов × ${nf(c.rules.requests)} запросов модели в ${nf(c.rules.contexts)} контекстах</span></th><td class="r">${ftok(c.rules.enter)}</td><td class="r">${ftok(c.rules.reread)}</td><td class="r">–</td></tr>
-<tr><th scope="row">Вызовы accio с ошибкой<span class="sub">${nf(c.errors.calls)} вызовов: их вывод и ход на повтор</span></th><td class="r">${ftok(c.errors.tok)}</td><td class="r">${ftok(c.errors.reread)}</td><td class="r">${fdur(c.errors.ms)}</td></tr>
-<tr><th scope="row">Ожидание сборки или обновления индекса<span class="sub">${nf(c.waits.calls)} из ${nf(c.waits.refreshCalls)} вызовов с пометкой о сборке: только те, где команда — один accio; время сверх медианы своей команды</span></th><td class="r">–</td><td class="r">–</td><td class="r">${fdur(c.waits.ms)}</td></tr>
-<tr><th scope="row">Правила в сессиях остальных проектов<span class="sub">${nf(otherRules.requests)} запросов модели вне ${[...repos, EST].join(', ')}; в итоги не входит</span></th><td class="r">${ftok(otherRules.enter)}</td><td class="r">${ftok(otherRules.reread)}</td><td class="r">–</td></tr>
+  return `<div class="tw"><table><thead><tr><th>accio's cost</th><th class="r">tokens into context</th><th class="r">re-reads</th><th class="r">time</th></tr></thead><tbody>
+<tr><th scope="row">accio's rules in the prefix of every request<span class="sub"><code>~/.claude/rules/accio.md</code>: ${nf(c.rules.bytes)} bytes ≈ ${nf(c.rules.tokens)} tokens × ${nf(c.rules.requests)} model requests in ${nf(c.rules.contexts)} contexts</span></th><td class="r">${ftok(c.rules.enter)}</td><td class="r">${ftok(c.rules.reread)}</td><td class="r">–</td></tr>
+<tr><th scope="row">accio calls that failed<span class="sub">${nf(c.errors.calls)} calls: their output and a turn to retry</span></th><td class="r">${ftok(c.errors.tok)}</td><td class="r">${ftok(c.errors.reread)}</td><td class="r">${fdur(c.errors.ms)}</td></tr>
+<tr><th scope="row">Waiting for the index to build or refresh<span class="sub">${nf(c.waits.calls)} of ${nf(c.waits.refreshCalls)} calls marked as building: only commands that are one accio call; time above their command's median</span></th><td class="r">–</td><td class="r">–</td><td class="r">${fdur(c.waits.ms)}</td></tr>
+<tr><th scope="row">The rules in the sessions of other projects<span class="sub">${nf(otherRules.requests)} model requests outside ${[...repos, EST].join(', ')}; not in the totals</span></th><td class="r">${ftok(otherRules.enter)}</td><td class="r">${ftok(otherRules.reread)}</td><td class="r">–</td></tr>
 </tbody></table></div>`
 }
 
 function exampleBlock(r) {
   const m = r.m
-  const notes = [...r.extra.notes, r.read?.turns ? `Read ${r.read.files} файл(ов) для ${r.read.lines} строк исходника` : null].filter(Boolean)
-  return `<details class="ex"><summary><code>${esc(KIND_NAME[r.kind])}</code> ${esc(r.q.slice(0, 90))} <span class="sub-i">${esc(r.repo)} · accio ${ftok(m.aTok)} · rg ${ftok(m.rgTok)} · +${m.turns} ход(а)</span></summary>
+  const notes = [...r.extra.notes, r.read?.turns ? `Read ${r.read.files} file(s) for ${r.read.lines} lines of source` : null].filter(Boolean)
+  return `<details class="ex"><summary><code>${esc(KIND_NAME[r.kind])}</code> ${esc(r.q.slice(0, 90))} <span class="sub-i">${esc(r.repo)} · accio ${ftok(m.aTok)} · rg ${ftok(m.rgTok)} · +${m.turns} turn(s)</span></summary>
 <div class="cols"><div><h3>accio</h3><code class="cmd">accio ${esc(r.accio.argv.map(a => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' '))}${r.suffix ? ' | ' + esc(r.suffix) : ''}</code><pre>${esc(r.heads.accio)}</pre></div>
-<div><h3>rg</h3><code class="cmd">${esc(r.rg.argv.map(a => (/[\s|()\\]/.test(a) && !a.startsWith('|') ? `'${a}'` : a)).join(' '))}${r.suffix ? ' | ' + esc(r.suffix) : ''}</code><pre>${esc(r.heads.rg || '(пусто)')}</pre>${notes.length ? `<p class="note">Дальше без accio: ${esc(notes.join('; '))}.</p>` : ''}</div></div></details>`
+<div><h3>rg</h3><code class="cmd">${esc(r.rg.argv.map(a => (/[\s|()\\]/.test(a) && !a.startsWith('|') ? `'${a}'` : a)).join(' '))}${r.suffix ? ' | ' + esc(r.suffix) : ''}</code><pre>${esc(r.heads.rg || '(empty)')}</pre>${notes.length ? `<p class="note">Then, without accio: ${esc(notes.join('; '))}.</p>` : ''}</div></div></details>`
 }
 
 const loadMed = median(recs.map(r => r.load))
 const tile = (label, value, sub) => `<div class="tile"><div class="tl">${label}</div><div class="tv">${value}</div><div class="ts">${sub}</div></div>`
 const html = `<!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Что сэкономил accio</title>
+<title>What accio saved</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -432,82 +432,82 @@ code.cmd { display: block; background: none; padding: 0; color: var(--fg2) }
 </head>
 <body><main>
 <header style="display:grid;gap:12px">
-<h1>Что сэкономил accio в моих сессиях</h1>
-<p class="lede">${nf(all.calls)} вызовов accio агентами Claude Code с ${fday(period.from)} по ${fday(period.to)} в ${repos.join(', ')}. ${all.sampled} из них прогнаны заново: через accio и через тот rg, который агент набрал бы сам. Итог за период, нетто после расходов самого accio: в контекст попало на ${span2(net.tokHead, net.tok, ftok)} токенов меньше, ${span2(net.rereadHead, net.reread, ftok)} токенов контекста не пришлось перечитывать, сэкономлено ${span2(net.msLow, net.ms, fdur)}. Нижняя граница — если агент режет вывод rg через <code>| head -100</code>, верхняя — если читает его целиком.</p>
-<p class="facts">${esc(meta.accioVersion)} · ${esc(meta.rgVersion)} · выборка на команду: ${Object.entries(meta.perRepo).map(([r, n]) => `${r} ${n}`).join(', ')}, seed ${meta.seed} · прогон ${esc(meta.at.slice(0, 16).replace('T', ' '))} UTC</p>
-${loadMed > 8 ? `<p class="warn">accio замерен на занятом ноутбуке (load average около ${nf(loadMed)}), на тихой машине он быстрее, так что экономия времени занижена. Время поиска без accio взято из сессий, а не из повтора.</p>` : ''}
+<h1>What accio saved in my sessions</h1>
+<p class="lede">${nf(all.calls)} accio calls by Claude Code agents from ${fday(period.from)} to ${fday(period.to)} in ${repos.join(' and ')}. ${all.sampled} of them ran again, once through accio and once through the rg the agent would have typed itself. Over the period, net of what accio itself costs: ${span2(net.tokHead, net.tok, ftok)} fewer tokens entered the context, ${span2(net.rereadHead, net.reread, ftok)} context tokens were not read again, and ${span2(net.msLow, net.ms, fdur)} were saved. The low end assumes the agent cuts rg's output with <code>| head -100</code>; the high end, that it reads all of it.</p>
+<p class="facts">${esc(meta.accioVersion)} · ${esc(meta.rgVersion)} · sample per command: ${Object.entries(meta.perRepo).map(([r, n]) => `${r} ${n}`).join(', ')}, seed ${meta.seed} · run ${esc(meta.at.slice(0, 16).replace('T', ' '))} UTC</p>
+${loadMed > 8 ? `<p class="warn">accio was timed on a busy laptop (load average about ${nf(loadMed)}); it is faster on a quiet machine, so the time saved is understated. The time of a search without accio comes from the sessions, not from the replay.</p>` : ''}
 </header>
 
 <section>
-<h2>Итог</h2>
+<h2>Summary</h2>
 <div class="tiles">
-${tile('Токенов меньше в контексте', `${span2(net.tokHead, net.tok, ftok)}`, `нетто, за период. Нижняя граница: агент режет rg до 100 строк (${ci(all.dTokHeadCI, ftok)} до вычета расходов). Верхняя: вывод rg целиком, до 30 000 символов Bash (${ci(all.dTokCI, ftok)})`)}
-${tile('Перечитывания контекста', `${span2(net.rereadHead, net.reread, ftok)}`, `нетто; за период модель прочитала в этих сессиях ${ftok(cost.rules.ctxTokens)} токенов контекста, то есть без accio было бы на ${span2(net.rereadHead / cost.rules.ctxTokens, net.reread / cost.rules.ctxTokens, pctf)} больше. Ответ остаётся в контексте до сжатия; лишний ход перечитывает весь контекст (медиана ${ftok(ctxMedian)})`)}
-${tile('Время', `${span2(net.msLow, net.ms, fdur)}`, `нетто. Поиск без accio стоит столько, сколько шли grep агентов в этих сессиях (медиана), каждый лишний ход — пауза модели. Нижняя граница: rg режется до 100 строк, верхняя: читается целиком`)}
-${tile('Лишних ходов без accio', `${span2(all.hTurns, all.turns, nf)}`, `${nf(all.turnsPer100, 0)} на 100 вызовов при выводе целиком: сузить поиск, прочитать тело, пройти уровень дерева вызовов`)}
+${tile('Fewer tokens in context', `${span2(net.tokHead, net.tok, ftok)}`, `net, over the period. Low end: the agent cuts rg at 100 lines (${ci(all.dTokHeadCI, ftok)} before costs). High end: all of rg's output, up to Bash's 30,000 characters (${ci(all.dTokCI, ftok)})`)}
+${tile('Context re-reads avoided', `${span2(net.rereadHead, net.reread, ftok)}`, `net; the model read ${ftok(cost.rules.ctxTokens)} context tokens in these sessions over the period, so without accio it would have read ${span2(net.rereadHead / cost.rules.ctxTokens, net.reread / cost.rules.ctxTokens, pctf)} more. An answer stays in context until a compaction; each extra turn reads the whole context again (median ${ftok(ctxMedian)})`)}
+${tile('Time', `${span2(net.msLow, net.ms, fdur)}`, `net. A search without accio costs what the agents' own greps took in these sessions (median); each extra turn costs the model's pause. Low end: rg cut at 100 lines; high end: read whole`)}
+${tile('Extra turns without accio', `${span2(all.hTurns, all.turns, nf)}`, `${nf(all.turnsPer100, 0)} per 100 calls with the whole output: narrow the search, read a body, walk a level of a call tree`)}
 </div>
-<p class="note">Вычтенные расходы accio: правила в каждом запросе модели (${ftok(cost.rules.reread)} перечитываний), вызовы с ошибкой, ожидание индекса. Подробно в таблице «Расходы самого accio».</p>
+<p class="note">accio's costs taken off: its rules in every model request (${ftok(cost.rules.reread)} re-reads), its failed calls, the waits for its index. Details in “accio's own costs”.</p>
 </section>
 
 <section>
-<h2>Обычный поиск против структурных команд</h2>
+<h2>Plain search versus structural commands</h2>
 <div class="split">
-${tile('Обычный поиск: text, regex, files', `${span2(plain.dTokHead, plain.dTok, ftok)}`, `токенов, ${nf(plain.calls)} вызовов · время ${span2(plain.dMsLow, plain.dMs, fdur)} · ${nf(plain.turnsPer100, 0)} лишних ходов rg на 100`)}
-${tile('Структурные: symbol, references, context, trace…', `${span2(structural.dTokHead, structural.dTok, ftok)}`, `токенов, ${nf(structural.calls)} вызовов · время ${span2(structural.dMsLow, structural.dMs, fdur)} · ${nf(structural.turnsPer100, 0)} лишних ходов rg на 100`)}
+${tile('Plain search: text, regex, files', `${span2(plain.dTokHead, plain.dTok, ftok)}`, `tokens, ${nf(plain.calls)} calls · time ${span2(plain.dMsLow, plain.dMs, fdur)} · ${nf(plain.turnsPer100, 0)} extra rg turns per 100`)}
+${tile('Structural: symbol, references, context, trace…', `${span2(structural.dTokHead, structural.dTok, ftok)}`, `tokens, ${nf(structural.calls)} calls · time ${span2(structural.dMsLow, structural.dMs, fdur)} · ${nf(structural.turnsPer100, 0)} extra rg turns per 100`)}
 </div>
 ${kindTable()}
-<p class="note">Медианы показывают, сколько агент видит за один вызов, уже с его пайпом (<code>| head</code>) и обрезкой Bash на 30 000 символов. Вывод rg сравнивается с ответом accio по одному вопросу. Серая полоса влево значит, что rg вышел короче: например, accio добавил оглавление файла, а rg — нет.</p>
+<p class="note">The medians are what the agent sees of one call, after its pipe (<code>| head</code>) and Bash's 30,000-character cap. rg's output is set against accio's answer to the same question. A grey bar to the left means rg came out shorter, for example when accio added the file's outline and rg did not.</p>
 </section>
 
 <section>
-<h2>По репозиториям</h2>
+<h2>By repository</h2>
 ${repoTable()}
 </section>
 
 ${idea ? `<section>
-<h2>idea — оценка без повтора</h2>
-<p class="note">На idea повтор не шёл: rg по 280k файлам идёт около минуты и грузит машину, а агенты так не ищут. Здесь средние каждой команды из accio и branch-deck умножены на ${nf(idea.calls)} вызовов idea, минус расходы accio в сессиях idea (правила в ${nf(idea.cost.rules.requests)} запросах, ${nf(idea.cost.errors)} вызовов с ошибкой). Это оценка, а не замер: ответы в idea крупнее, а rg там шумнее.</p>
+<h2>idea: an estimate without a replay</h2>
+<p class="note">idea was not replayed: rg over 280k files takes about a minute and loads the machine, and agents do not search that way. Here each command's mean from accio and branch-deck is multiplied by idea's ${nf(idea.calls)} calls, minus accio's costs in idea's sessions (the rules in ${nf(idea.cost.rules.requests)} requests, ${nf(idea.cost.errors)} failed calls). It is an estimate, not a measurement: idea's answers are larger, and rg there is noisier.</p>
 <div class="tiles">
-${tile('Токенов меньше в контексте', `${span2(idea.net.tokHead, idea.net.tok, ftok)}`, 'нетто, оценка')}
-${tile('Перечитывания контекста', `${span2(idea.net.rereadHead, idea.net.reread, ftok)}`, 'нетто, оценка')}
-${tile('Время', `${span2(idea.net.msLow, idea.net.ms, fdur)}`, 'нетто, оценка')}
+${tile('Fewer tokens in context', `${span2(idea.net.tokHead, idea.net.tok, ftok)}`, 'net, estimate')}
+${tile('Context re-reads avoided', `${span2(idea.net.rereadHead, idea.net.reread, ftok)}`, 'net, estimate')}
+${tile('Time', `${span2(idea.net.msLow, idea.net.ms, fdur)}`, 'net, estimate')}
 </div>
 </section>` : ''}
 
 <section>
-<h2>Расходы самого accio</h2>
+<h2>accio's own costs</h2>
 ${costTable()}
 </section>
 
 <section>
-<h2>Пример на каждую команду</h2>
-<p class="note">Вызов с типичной для своей команды экономией: что показал accio и что показал бы rg.</p>
+<h2>One example per command</h2>
+<p class="note">A call with its command's typical saving: what accio showed and what rg would have shown.</p>
 ${examples.map(exampleBlock).join('\n')}
 </section>
 
 <section>
-<h2>Что эта оценка не говорит</h2>
+<h2>What this estimate does not say</h2>
 <ul>
-<li><b>Это экономия на вызове, а не на задаче.</b> В контролируемом A/B (SWE-bench Pro, 40 задач × 2, 7 ноября) агенту с rg понадобилось 344 тыс. токенов на задачу, а агенту с инструкцией accio — 399 тыс. Агент с accio задаёт больше вопросов и платит за инструкцию в каждом запросе. Сумма по вызовам не предсказывает итог задачи: это видно только по парным прогонам.</li>
-<li><b>Замены rg — нижняя граница его цены.</b> Узкий повторный поиск берёт каталог нужного файла, который агент знал бы только случайно. Чтение тела — ровно те строки, что показал accio. Если файла нет в тексте вовсе (переопределение, алиас), считается один ход без байтов. Для <code>context</code> и <code>semantic</code> rg ищет идентификаторы из вопроса, это оценка.</li>
-<li><b>Время поиска без accio — по реальным grep агентов, а не по повтору.</b> ${Object.entries(req.greps ?? {}).filter(([r]) => r in gaps).map(([r, g]) => `${r}: ${nf(g.n)} grep, медиана ${fdur(g.msP50)}, p90 ${fdur(g.msP90)}`).join('; ')}. rg по всему checkout был бы медленнее, но агенты так не ищут: они сужают grep до каталога, и время на поиск этого каталога сидит в лишних ходах.</li>
-<li><b>Качество ответов не сравнивается.</b> Считается только, видит ли агент файлы из ответа accio. Ошибки accio, после которых агент шёл в grep, вычтены лишь в части вызовов с ошибкой.</li>
-<li><b>Повтор шёл на сегодняшнем HEAD, а не на коммите сессии.</b> Вызовы, имена из которых исчезли, пропущены. Claude Code хранит сессии 30 дней, отсюда начало периода.</li>
-<li><b>Токены здесь — o200k, не счёт провайдера.</b> Отношение байт к токену взято из замера accio tokens (accio ${BYTES_PER_TOKEN.accio}, rg ${BYTES_PER_TOKEN.rg}, исходник ${BYTES_PER_TOKEN.read}). У rg оно выше, поэтому оценка экономии занижена. Цены не считаются: перечитывание контекста стоит дешевле нового токена.</li>
+<li><b>It is a saving per call, not per task.</b> In a controlled A/B (SWE-bench Pro, 40 tasks × 2, November 7) the agent with rg used 344k tokens per task and the agent with accio's guide 399k. The agent with accio asks more questions and pays for the guide in every request. A sum over calls does not predict a task's total; only paired runs show it.</li>
+<li><b>The rg substitutes are a low bound of rg's cost.</b> The narrower search uses the directory of the file it missed, which the agent would know only by luck. The body read is exactly the lines accio showed. A file the text holds nowhere (an override, an alias) counts as one turn with no bytes. For <code>context</code> and <code>semantic</code>, rg searches for the identifiers of the question: an estimate.</li>
+<li><b>The time of a search without accio comes from the agents' real greps, not the replay.</b> ${Object.entries(req.greps ?? {}).filter(([r]) => r in gaps).map(([r, g]) => `${r}: ${nf(g.n)} greps, median ${fdur(g.msP50)}, p90 ${fdur(g.msP90)}`).join('; ')}. An rg over the whole checkout would be slower, but agents do not search that way: they narrow a grep to a directory, and the time to find that directory sits in the extra turns.</li>
+<li><b>Answer quality is not compared.</b> The only check is whether the agent sees the files of accio's answer. accio's mistakes after which the agent went to grep are taken off only as far as the calls failed.</li>
+<li><b>The replay ran at today's HEAD, not at the session's commit.</b> Calls whose names have gone are skipped. Claude Code keeps sessions for 30 days, hence the start of the period.</li>
+<li><b>Tokens here are o200k, not the provider's bill.</b> Bytes per token come from accio's tokens suite (accio ${BYTES_PER_TOKEN.accio}, rg ${BYTES_PER_TOKEN.rg}, source ${BYTES_PER_TOKEN.read}). rg's is higher, so the saving is understated. Prices are not counted: a context re-read costs less than a new token.</li>
 </ul>
 </section>
 
-<details><summary>Метод</summary>
+<details><summary>Method</summary>
 <ul>
-<li>Шаг 1 search-bench собирает вызовы accio из файлов сессий <code>~/.claude/projects</code>. Репозиторий вызова определяется по каталогу, в котором он шёл (<code>cd … &amp;&amp; accio</code>).</li>
-<li>Выборка: разные вызовы на каждую пару «репозиторий × команда» (${Object.entries(meta.perRepo).map(([r, n]) => `${r} — ${n}`).join(', ')}; idea не прогонялась, см. оценку выше), с seed ${meta.seed}. Вызовы с <code>--project</code> и <code>--ref</code> пропущены, пропущены и те, на которые accio сегодня отвечает пусто.</li>
-<li>accio запускается с флагами, scope и пайпом агента. rg получает тот же вопрос: <code>locate</code> → <code>rg -n -S -F</code>; <code>symbol X</code> → объявление <code>(class|fun|fn|…)\\s+X</code>; <code>references</code>, <code>trace</code>, <code>impact</code>, <code>tests</code> → <code>rg -w X</code>; <code>implementations</code> → <code>X</code> после <code>extends</code>, <code>implements</code>, <code>:</code> или в <code>impl X for</code>; <code>files</code> → <code>rg --files</code> с фильтром по имени. Время accio — медиана из ${meta.reps} повторов.</li>
-<li>Лишние ходы rg считаются так. Если в видимом выводе нет одного из первых пяти файлов accio, rg повторяется в каталогах этих файлов. Если тексту такой файл неизвестен, считается ещё один ход. Для показанного accio исходника добавляется Read, если агент не прочитал этот файл и так. Для <code>trace</code> и <code>impact</code> — по поиску на каждый следующий уровень дерева.</li>
-<li>Ход модели стоит медианной паузы между результатом инструмента и следующим вызовом в сессиях этого репозитория (${repos.map(r => `${r} ${fdur(gaps[r])}`).join(', ')}) и одного перечитывания контекста. Размер контекста берётся из первого запроса после вызова, медиана ${ftok(ctxMedian)}</li>
-<li>Ответ остаётся в контексте до сжатия или до конца сессии: экономия токенов умножается на число запросов модели после вызова.</li>
-<li>Масштаб: средняя страты × число её вызовов (без ошибок), интервал 90 % — бутстрап ${opts.boot} раз внутри страт. Страта без выборки берёт среднее своей команды.</li>
-<li>Правила accio: размер файла × запросы модели в ${nf(req.files)} файлах сессий за период (без экспериментов в <code>/private/tmp</code>), запись в контекст — раз на контекст и на каждое сжатие.</li>
-<li>Код: search-bench <code>16-savings.mjs</code>, <code>17-html-savings.mjs</code>, <code>lib/shell.mjs</code>. Числа страницы лежат в <code>index.numbers.json</code>.</li>
+<li>search-bench step 1 collects accio calls from the session files in <code>~/.claude/projects</code>. A call's repository is the directory it ran in (<code>cd … &amp;&amp; accio</code>).</li>
+<li>Sample: distinct calls per repository × command (${Object.entries(meta.perRepo).map(([r, n]) => `${r} ${n}`).join(', ')}; idea not replayed, see the estimate above), seed ${meta.seed}. Calls with <code>--project</code> or <code>--ref</code> are skipped, and so are those accio answers empty today.</li>
+<li>accio runs with the agent's flags, scope and pipe. rg gets the same question: <code>locate</code> → <code>rg -n -S -F</code>; <code>symbol X</code> → a declaration <code>(class|fun|fn|…)\\s+X</code>; <code>references</code>, <code>trace</code>, <code>impact</code>, <code>tests</code> → <code>rg -w X</code>; <code>implementations</code> → <code>X</code> after <code>extends</code>, <code>implements</code>, <code>:</code> or in <code>impl X for</code>; <code>files</code> → <code>rg --files</code> filtered by name. accio's time is the median of ${meta.reps} runs.</li>
+<li>Extra rg turns: when the visible output lacks one of accio's first five files, rg runs again in those files' directories; when the text holds such a file nowhere, one more turn. Source accio printed adds a Read unless the agent read that file anyway. <code>trace</code> and <code>impact</code> add a search per further level of the tree.</li>
+<li>A model turn costs the median pause between a tool result and the next call in that repository's sessions (${repos.map(r => `${r} ${fdur(gaps[r])}`).join(', ')}) and one more read of the context. The context size is that of the first request after the call, median ${ftok(ctxMedian)}.</li>
+<li>An answer stays in context until a compaction or the end of the session: the token saving is multiplied by the model requests after the call.</li>
+<li>Scale: each stratum's mean × its calls (failed ones excluded), 90% interval by a bootstrap of ${opts.boot} resamples within strata. A stratum without a sample takes its command's mean.</li>
+<li>accio's rules: the file's size × the model requests in ${nf(req.files)} session files of the period (experiments under <code>/private/tmp</code> excluded); written into the context once per context and per compaction.</li>
+<li>Code: search-bench <code>16-savings.mjs</code>, <code>17-html-savings.mjs</code>, <code>lib/shell.mjs</code>. The page's numbers are in <code>index.numbers.json</code>.</li>
 </ul>
 </details>
 </main></body></html>
