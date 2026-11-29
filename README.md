@@ -81,6 +81,22 @@ The index on disk is split by what each byte is for (`lib/disk.mjs` `jobTables`)
 
 The rule of the comparison: a query is sent to FSP with its meaning kept (the case rule as `isCaseSensitive`, directory scopes as `dirs`, other scopes as `includes`/`excludes`, a bare accio glob `Foo*` as `**/Foo*`), and nothing is worked around on the client. A query FSP has no request for, or rejects, is a miss for FSP, as an accio miss is for accio.
 
+## What accio saved
+
+Steps 16–17 answer how many tokens and how much time accio saved the agents of the session files, against the rg each would have typed for the same question.
+
+```sh
+bun 16-savings.mjs --repo idea=<checkout> --repo accio=<checkout> --repo branch-deck=<checkout> [--per-stratum 30] [--since 2026-11-15]
+bun 17-html-savings.mjs                    # report/savings/index.html and index.numbers.json
+```
+
+- **Sample:** step 1's calls by repository (the directory the command ran in) and kind, `--per-stratum` distinct calls each, seeded.
+- **Both ways:** the accio call as the agent typed it (flags, scope, the pipe after it), and its rg substitute (`lib/shell.mjs` `rgPlan`): `locate` as `rg -n -S -F`, `symbol X` as a declaration of `X`, `references`/`trace`/`impact`/`tests` as `rg -w X`, `implementations` as `X` after a supertype word or in `impl X for`, `files` as `rg --files` and the name test, `context`/`semantic` as the identifiers of the question. What the agent sees is the output after its pipe and Bash's 30 000-character cap.
+- **Turns rg needs more:** a narrower search when its view lacks a file of accio's answer (in those files' directories: the least the miss costs), one more when the text holds the file nowhere, a Read for source accio printed unless the agent read that file anyway, a search per level of a call tree.
+- **Tokens and time:** bytes over the bytes per token of accio's tokens suite; a turn costs the median pause of the model in that repository's sessions and one more read of the context; an answer's tokens stay for the model requests after it, up to a compaction.
+- **Net:** accio's rules in every model request, its failed calls and the waits for its index are taken off.
+- **Scale:** each stratum's mean times its calls, a 90% bootstrap interval. It is a saving per call, not per task: only paired agent runs measure the task.
+
 ## Not in the repository
 
 `data/`, `report/` and `studio/queries.jsonl` hold queries from private session files and copies of the files of the checkout. Step 1 makes them again from your own session files.

@@ -2,7 +2,8 @@
 
 Two benchmarks share the scripts here. Both draw on the real search calls agents made, taken from the Claude Code session files:
 - JetBrains MCP (ij-proxy) against accio, steps 1–6;
-- FSP (`fsp-server`) against accio, run by `fsp-bench.mjs`.
+- FSP (`fsp-server`) against accio, run by `fsp-bench.mjs`;
+- what accio saved the agents against the rg they would have typed, steps 16–17.
 
 Bun runs every script. There are no dependencies to install. `README.md` describes each step in full; this file is what an agent needs to run them and to change them safely.
 
@@ -14,7 +15,11 @@ bun 1-extract.mjs                                      # data/calls.jsonl from ~
 bun 3-corpus.mjs --seed 7                              # data/corpus.jsonl: the queries both benchmarks run
 bun fsp-bench.mjs --a <worktree A> --b <worktree B>    # FSP × accio: every step, then the self-checks
 bun fsp-bench.mjs --a … --b … --smoke                  # the same, small: tests the tooling in minutes
+bun 16-savings.mjs --repo idea=<checkout> --repo accio=<checkout> --repo branch-deck=<checkout>  # accio × rg on sampled calls
+bun 17-html-savings.mjs                                # report/savings/index.html: tokens and time saved, net of accio's costs
 ```
+
+`16-savings.mjs` needs a clean checkout per repository, at any commit, with a warm accio index; calls whose names left the checkout are passed over. `--per-stratum 2` is its smoke.
 
 ### What `fsp-bench.mjs` needs
 
@@ -85,5 +90,6 @@ The ij-proxy run (step 4 without `--tools`) needs an IDE that has the checkout o
 | `9`–`14` | Declarations outside code, coverage of agent calls, accio facts, freshness, libraries, what else accio answers |
 | `8-html-fsp.mjs` | The FSP × accio page |
 | `15-check.mjs`, `lib/checks.mjs` | Self-checks of the data and of the page's numbers |
+| `16-savings.mjs`, `17-html-savings.mjs`, `lib/shell.mjs` | accio × rg on the agents' own calls: the rg substitute of each command, the turns it needs more, the savings page |
 | `lib/` | Shared code: the accio and FSP clients, translation, globs, process and disk helpers |
 | `test/` | `bun test`; `test/fixtures/` holds a fake `accio serve` |
