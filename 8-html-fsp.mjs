@@ -550,7 +550,7 @@ function libsSection() {
   const L = cov.library
   return `<section>
   <h2>Declarations in libraries</h2>
-  <p class="note">accio also indexes the sources and class files of the ${accioLibs.toLocaleString('en-US')} libraries the build uses, so a question about a library type lands on its declaration. FSP indexes the search folders, so the agent gets the checkout’s uses at best.${L ? ` In the session files, ${num(L.anyTotal)} of ${num(cov.total)} accio calls had a library hit and ${num(L.firstTotal)} a library hit first.` : ''}</p>
+  <p class="note">accio also indexes the sources and class files of the ${accioLibs.toLocaleString('en-US')} libraries the build uses, so a question about a library type lands on its declaration. FSP indexes the search folders, so the agent gets the checkout’s uses at best.${L ? ` In the session files, ${num(L.anyTotal)} of ${num(cov.total)} accio calls had a library hit and ${num(L.firstTotal)} a library hit first${L.first?.symbol ? ` (${num(L.first.symbol)} of them <code>accio symbol</code>)` : ''}.` : ''}${libProbes?.probes?.length && libProbes.probes.every(p => p.source === 'sample') ? ` The probes come from <code>accio symbol</code> calls whose first hit is a library; these sessions have none (their library calls are text, regex and file searches scoped to <code>@lib/…</code>, which FSP cannot run either), so the table asks the sample names.` : ''}</p>
   <div class="tw"><table class="libs"><thead><tr><th>Name</th><th><span class="key k-accio"></span>accio symbol</th><th><span class="key k-fsp"></span>FSP</th></tr></thead><tbody>${rows}</tbody></table></div>
 </section>`
 }
