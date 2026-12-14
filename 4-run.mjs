@@ -273,7 +273,9 @@ if (has('fsp')) {
 if (has('accio-serve')) {
   serve = new AccioServe({accio: opts.accio, cwd: REPO})
   const t0 = performance.now()
-  meta.serveInit = await serve.init()
+  // The run writes no file, so it reports its writes (none): the query skips the strict wait, as FSP without `highWaterMark`.
+  meta.serveInit = await serve.init({reportsWrites: true})
+  meta.serveReportsWrites = true
   // A root without an index builds it at `init`; a query answers `indexing` until it is ready.
   for (;;) {
     const r = await serve.request('files', {patterns: ['README.md'], limit: '1'}, 120_000)
