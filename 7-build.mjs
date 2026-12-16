@@ -21,7 +21,7 @@ import {parseArgs} from 'node:util'
 import {loadavg} from 'node:os'
 import {LspStdio} from './lib/lsp-stdio.mjs'
 import {AccioServe} from './lib/accio-serve.mjs'
-import {cpuSeconds, duBytes, killTree, parseTimeL, sampleTree, treeRssKb, warmCheckout} from './lib/proc.mjs'
+import {cpuSeconds, duBytes, killTree, parseTimeL, sampleTree, sampleTreeAndExe, treeRssKb, warmCheckout} from './lib/proc.mjs'
 import {accioPart, checkoutSize, diskParts, fspPart} from './lib/disk.mjs'
 import {fspLauncher} from './lib/arms.mjs'
 
@@ -109,10 +109,13 @@ async function fspSession(phase, folders, {waitSymbols = true, arm = 'fsp'} = {}
   // pid of the client is the one of `time`; the RSS sampler walks the tree below it.
   const s = new LspStdio({command: l.command, cwd, env: l.env})
   let killed = null
-  const smp = sampler(s.pid, kb => {
+  // `accio fsp` builds in a detached `accio index`, outside the tree of the server and the rusage of `time`: its
+  // sampler follows every new process of the binary, and the CPU is the sampled one.
+  const over = kb => {
     killed = `tree RSS ${(kb / 1048576).toFixed(1)} GiB over the limit`
     s.kill()
-  })
+  }
+  const smp = arm === 'fsp' ? sampler(s.pid, over) : sampleTreeAndExe(s.pid, opts.accio, MAX_RSS_KB, over)
   const ready = new Map()
   s.on('workspace/indexReady', (params, at) => {
     ready.set(params.uri, {...params, atMs: at - t0})
@@ -143,6 +146,13 @@ async function fspSession(phase, folders, {waitSymbols = true, arm = 'fsp'} = {}
     if (at > 4 * 3600_000) break
     await Bun.sleep(at < 10000 ? 200 : 1000)
   }
+  // The build an FSP arm started in the background may outlive the ready status (libraries, embeddings): the phase
+  // waits for it, so the next phase starts on a quiet host, and records when it ended.
+  let builderDoneMs = null
+  if (smp.others) {
+    while (smp.others().length && performance.now() - t0 < 3600_000) await Bun.sleep(500)
+    builderDoneMs = performance.now() - t0
+  }
   const mem = smp.stop()
   for (const l of s.stderrLines) log.write(`stderr ${l.line}\n`)
   const readyLines = s.stderrLines.filter(l => /index ready/.test(l.line)).map(l => l.line)
@@ -156,7 +166,7 @@ async function fspSession(phase, folders, {waitSymbols = true, arm = 'fsp'} = {}
     tool: arm, phase, folders: folders.map(f => f.uri), killed, load: [load0, loadavg()[0]], warm,
     serverInfo: init.serverInfo, capabilities: init.capabilities,
     initMs, folderReadyMs, symbolsReadyMs, indexReady: [...ready.values()], readyLines,
-    cpuS: rusage ? rusage.userS + rusage.sysS : null, userS: rusage?.userS ?? null, sysS: rusage?.sysS ?? null, maxRssOfOneProcess: rusage?.maxRssBytes ?? null,
+    cpuS: mem.cpuS ?? (rusage ? rusage.userS + rusage.sysS : null), cpuSource: mem.cpuS != null ? 'sampled' : 'rusage', builderDoneMs, userS: rusage?.userS ?? null, sysS: rusage?.sysS ?? null, maxRssOfOneProcess: rusage?.maxRssBytes ?? null,
     peakTreeRssKb: mem.peakRssKb, rssSamples: mem.samples,
     status: last, statusSamples: statusLog.filter((_, i) => i % 5 === 0),
     dataDirBytes: duBytes(l.store), ...(arm === 'fsp' ? {parts: diskParts(FSP_DATA, fspPart)} : {}), checkout: checkout(folders[0].uri.replace(/^file:\/\//, '')),

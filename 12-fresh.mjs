@@ -28,7 +28,7 @@ import {LspStdio} from './lib/lsp-stdio.mjs'
 import {AccioServe} from './lib/accio-serve.mjs'
 import {FSP_ARMS, armVersion, fspLauncher, isFspArm} from './lib/arms.mjs'
 import {REPO} from './lib/universe.mjs'
-import {duBytes, fspReady, gitHeadOf, gitStatus, sampleTree} from './lib/proc.mjs'
+import {duBytes, fspReady, gitHeadOf, gitStatus, sampleTree, sampleTreeAndExe} from './lib/proc.mjs'
 
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
@@ -257,7 +257,8 @@ try {
       const legs = []
       for (const [to, present, absent, argv] of [[rev, onlyRev, onlyHead, ['checkout', '--detach', '--quiet', rev]], [head0, onlyHead, onlyRev, backTo()]]) {
         const srvPid = isFspArm(tool) ? ctx.fsp[tool].pid : tool === 'accio-serve' ? ctx.serve.pid : null
-        const smp = srvPid ? sampleTree(srvPid, 48 * 2 ** 20, () => {}) : null
+        // An accio server refreshes in a detached `accio index`: its sampler follows the new processes of the binary.
+        const smp = !srvPid ? null : tool === 'fsp' ? sampleTree(srvPid, 48 * 2 ** 20, () => {}) : sampleTreeAndExe(srvPid, opts.accio, 48 * 2 ** 20, () => {})
         const disk0 = duBytes(isFspArm(tool) ? fspLauncher(tool, opts).store : process.env.ACCIO_HOME)
         const tc = performance.now()
         const co = git(...argv)

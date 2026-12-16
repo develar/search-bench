@@ -69,8 +69,10 @@ const B = k => build[k]
 const buildRows = [
   {label: 'Cold build, s', fsp: readyMs(B('fsp-cold')) / 1000, 'accio-fsp': readyMs(B('accio-fsp-cold')) / 1000, 'accio-serve': B('accio-cold')?.wallMs / 1000,
     note: 'FSP arms: initialize to the ready index; accio-serve: `accio index`, the index it serves'},
+  {label: 'Cold build, until no build runs, s', fsp: B('fsp-cold')?.symbolsReadyMs / 1000, 'accio-fsp': (B('accio-fsp-cold')?.builderDoneMs ?? readyMs(B('accio-fsp-cold'))) / 1000, 'accio-serve': B('accio-cold')?.wallMs / 1000,
+    note: 'accio fsp builds in a detached `accio index` that may outlive the ready status; FSP: the symbol index ready'},
   {label: 'Cold build CPU, s', fsp: B('fsp-cold')?.cpuS, 'accio-fsp': B('accio-fsp-cold')?.cpuS, 'accio-serve': B('accio-cold') ? B('accio-cold').userS + B('accio-cold').sysS : null,
-    note: 'rusage of /usr/bin/time -l, children included; an FSP arm to its shutdown'},
+    note: 'rusage of /usr/bin/time -l, children included; accio fsp: sampled over every new accio process, its detached build included'},
   {label: 'Cold build peak RSS, GiB', fsp: B('fsp-cold')?.peakTreeRssKb / 2 ** 20, 'accio-fsp': B('accio-fsp-cold')?.peakTreeRssKb / 2 ** 20, 'accio-serve': B('accio-cold')?.peakTreeRssKb / 2 ** 20},
   {label: 'Index on disk, GiB', fsp: B('fsp-cold')?.dataDirBytes / 2 ** 30, 'accio-fsp': B('accio-fsp-cold')?.dataDirBytes / 2 ** 30, 'accio-serve': B('accio-cold')?.homeBytes / 2 ** 30,
     note: 'the whole store: accio keeps libraries, embeddings and history beside the same job'},

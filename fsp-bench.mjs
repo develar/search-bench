@@ -131,7 +131,9 @@ if (problems.length) {
 const ACCIO_HOME = join(STATE, 'accio-home')
 const FSP_DATA = join(STATE, 'fsp-data')
 const ENV = {BENCH_REPO: A, BENCH_UNIVERSE: D('universe-fsp.txt'), ACCIO_HOME}
-const fspArgs = ['--fsp', FSP, '--fsp-data', FSP_DATA, ...(ACCIO_FSP ? ['--accio-fsp-home', join(STATE, 'accio-home-fsp')] : [])]
+const fspArgs = ['--fsp', FSP, '--fsp-data', FSP_DATA]
+// The steps that run the arm (run, fresh) also take its home; the FSP-only steps (structure, libs, capabilities) do not.
+const armArgs = [...fspArgs, ...(ACCIO_FSP ? ['--accio-fsp-home', join(STATE, 'accio-home-fsp')] : [])]
 const accioArgs = ['--accio', opts.accio]
 const smoke = (full, short) => (SMOKE ? short : full)
 const reps = smoke('3', '1')
@@ -145,14 +147,14 @@ const STEPS = [
   ['build', ['7-build.mjs', '--a', A, '--b', B, '--fsp', FSP, '--home', STATE, ...accioArgs, '--out', D('build-fsp.json'),
     '--phases', ['accio-cold,accio-noop,accio-second,accio-cold-nolibs,fsp-cold,fsp-hot,fsp-second,fsp-resident,accio-resident,accio-serve-resident',
       ...(ACCIO_FSP ? ['accio-fsp-cold,accio-fsp-hot,accio-fsp-second,accio-fsp-resident'] : [])].join(',')]],
-  ['run', ['4-run.mjs', '--tools', TOOLS.join(','), '--kinds', 'text,regex,file,symbol', ...fspArgs, ...accioArgs, '--reps', reps,
+  ['run', ['4-run.mjs', '--tools', TOOLS.join(','), '--kinds', 'text,regex,file,symbol', ...armArgs, ...accioArgs, '--reps', reps,
     '--corpus', D('corpus.jsonl'), '--out', D('runs-fsp.jsonl'), '--meta', D('run-meta-fsp.json'), '--snapshot', D('snapshot-fsp'), ...(SMOKE ? ['--qid', smokeQids()] : [])]],
   ['grade', ['5-grade.mjs', '--corpus', D('corpus.jsonl'), '--runs', D('runs-fsp.jsonl'), '--meta', D('run-meta-fsp.json'), '--snapshot', D('snapshot-fsp'),
     '--grades', D('grades-fsp.jsonl'), '--out', join(REPORT, 'compare-fsp.md')]],
   ['structure', ['9-structure.mjs', ...fspArgs, ...accioArgs, '--reps', reps, '--out', D('structure-fsp.json')]],
   ['coverage', ['10-coverage.mjs', '--calls', D('calls.jsonl'), '--out', D('coverage-fsp.json')]],
   ['facts', ['11-accio-facts.mjs', ...accioArgs, '--floor', D('accio-floor-fsp.json'), '--libs', D('accio-libs-fsp.json')]],
-  ['fresh', ['12-fresh.mjs', ...fspArgs, ...accioArgs, '--tools', ['fsp,fsp-mark,accio,accio-serve,accio-serve-changed', ...(ACCIO_FSP ? ['accio-fsp,accio-fsp-mark'] : [])].join(','), '--move', opts.move ?? smoke('HEAD~10000', 'HEAD~50'), '--out', D('fresh-fsp.json'), ...(SMOKE ? ['--wait-ms', '15000'] : [])]],
+  ['fresh', ['12-fresh.mjs', ...armArgs, ...accioArgs, '--tools', ['fsp,fsp-mark,accio,accio-serve,accio-serve-changed', ...(ACCIO_FSP ? ['accio-fsp,accio-fsp-mark'] : [])].join(','), '--move', opts.move ?? smoke('HEAD~10000', 'HEAD~50'), '--out', D('fresh-fsp.json'), ...(SMOKE ? ['--wait-ms', '15000'] : [])]],
   ['libs', ['13-libs.mjs', ...fspArgs, ...accioArgs, '--calls', D('calls.jsonl'), '--n', smoke('8', '2'), '--reps', reps, ...(SMOKE ? ['--names', 'kotlinx.coroutines.CoroutineScope'] : []), '--out', D('libs-fsp.json')]],
   ['capabilities', ['14-capabilities.mjs', ...accioArgs, ...fspArgs, '--calls', D('calls.jsonl'), '--reps', reps, ...(SMOKE ? ['--substitutes', 'references:3,implementations:1'] : []), '--out', D('capabilities-fsp.json')]],
   ['html', ['8-html-fsp.mjs', '--build', D('build-fsp.json'), '--grades', D('grades-fsp.jsonl'), '--meta', D('run-meta-fsp.json'), '--runs', D('runs-fsp.jsonl'),
