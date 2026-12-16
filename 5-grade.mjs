@@ -30,9 +30,10 @@ const corpus = new Map((await readJsonl(opts.corpus)).map(e => [e.qid, e]))
 const runs = await readJsonl(opts.runs)
 const meta = existsSync(opts.meta) ? JSON.parse(readFileSync(opts.meta, 'utf8')) : {}
 const SNAP = opts.snapshot
-// The tools of the run: accio and the other one (ij-proxy, or fsp), then accio-serve when it ran.
-// `accio-serve` is graded like a tool: its answers must equal the CLI's (the check of step 15).
-const TOOLS = [...(meta.tools?.includes('fsp') ? ['fsp', 'accio'] : ['ijproxy', 'accio']), ...(meta.tools?.includes('accio-serve') ? ['accio-serve'] : [])]
+// The tools of the run: accio and the other one (ij-proxy, or fsp), then accio-serve and accio-fsp when they ran.
+// `accio-serve` is graded like a tool: its answers must equal the CLI's (the check of step 15). `accio-fsp` is graded
+// like FSP, from the same reading of an FSP answer; this report stays the two-arm one, 18-arms.mjs sets the three.
+const TOOLS = [...(meta.tools?.includes('fsp') ? ['fsp', 'accio'] : ['ijproxy', 'accio']), ...['accio-serve', 'accio-fsp'].filter(t => meta.tools?.includes(t))]
 const OTHER = TOOLS[0]
 const LABEL = OTHER === 'fsp' ? 'FSP' : 'IDE'
 const snapIndex = existsSync(join(SNAP, 'index.json')) ? JSON.parse(readFileSync(join(SNAP, 'index.json'), 'utf8')) : {}

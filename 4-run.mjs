@@ -2,9 +2,11 @@
 // Step 4: runs the corpus live on both tools, on the same checkout.
 // Output: data/runs.jsonl (appended per query), data/run-meta.json, data/snapshot/.
 //
-// Usage: bun 4-run.mjs [--max 5] [--kinds text,regex] [--resume] [--reps 3] [--qid q001,q002] [--tools accio,accio-serve,fsp --fsp <fsp-server>]
+// Usage: bun 4-run.mjs [--max 5] [--kinds text,regex] [--resume] [--reps 3] [--qid q001,q002] [--tools accio,accio-serve,fsp,accio-fsp
+//          --fsp <fsp-server> --fsp-data <dir> --accio-fsp-home <ACCIO_HOME of accio fsp>]
 // `accio` is the CLI as an agent runs it (a process per query); `accio-serve` the same queries to one `accio serve`
-// process, the server form that answers like FSP inside a running process.
+// process, the server form that answers like FSP inside a running process; `fsp` and `accio-fsp` the same FSP requests
+// to `fsp-server` and to `accio fsp` (lib/arms.mjs).
 import {mkdirSync, existsSync, readFileSync, appendFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {parseArgs} from 'node:util'
@@ -17,6 +19,7 @@ import {accioRefreshNote, parseAccioHeaders} from './lib/accio-cmd.mjs'
 import {LspStdio} from './lib/lsp-stdio.mjs'
 import {fspRequest, fspOutcome} from './lib/fsp.mjs'
 import {AccioServe, serveRequest} from './lib/accio-serve.mjs'
+import {FSP_ARMS, armVersion, fspLauncher, isFspArm} from './lib/arms.mjs'
 
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
@@ -35,6 +38,7 @@ const {values: opts} = parseArgs({
     tools: {type: 'string', default: 'ijproxy,accio'},
     fsp: {type: 'string'},
     'fsp-data': {type: 'string'},
+    'accio-fsp-home': {type: 'string'},
     meta: {type: 'string', default: join(HERE, 'data/run-meta.json')},
     snapshot: {type: 'string', default: join(HERE, 'data/snapshot')},
   },
@@ -187,7 +191,7 @@ async function runFsp(srv, e, limit) {
   const bytes = Buffer.byteLength(JSON.stringify(r.result ?? r.error ?? null))
   return {ms: r.ms, bytes, ...fspOutcome(req, r, [REPO]), request: {method: req.method, params: req.params}}
 }
-const toolForm = (tool, e) => (tool === 'fsp' ? !fspRequest(e, REPO, e.limit).unsupported : tool === 'accio-serve' ? !!e.accio && !serveRequest(e.accio).unsupported : !!e[tool])
+const toolForm = (tool, e) => (isFspArm(tool) ? !fspRequest(e, REPO, e.limit).unsupported : tool === 'accio-serve' ? !!e.accio && !serveRequest(e.accio).unsupported : !!e[tool])
 
 async function runServe(srv, e, limit) {
   const req = serveRequest(accioArgv(e, {limit, json: false}))
@@ -227,7 +231,7 @@ meta.accioVersion = Bun.spawnSync([opts.accio, '--version']).stdout.toString().t
 meta.tools = TOOLS
 meta.machine = {cpu: cpus()[0]?.model, cores: cpus().length, memGib: Math.round(totalmem() / 2 ** 30)}
 let mcp = null
-let fsp = null
+const fspSrv = {}
 let serve = null
 if (has('ijproxy')) {
   mcp = new McpStdio({command: ['bun', opts.proxy], cwd: REPO})
@@ -247,28 +251,31 @@ if (has('ijproxy')) {
     process.exit(2)
   }
 }
-if (has('fsp')) {
-  if (!opts.fsp || !opts['fsp-data']) throw new Error('--tools fsp needs --fsp <fsp-server> and --fsp-data <FSP_DATA_DIR>')
-  fsp = new LspStdio({command: [opts.fsp], cwd: REPO, env: {FSP_DATA_DIR: opts['fsp-data']}})
+for (const arm of FSP_ARMS.filter(has)) {
+  const l = fspLauncher(arm, opts)
+  const srv = (fspSrv[arm] = new LspStdio({command: l.command, cwd: REPO, env: l.env}))
   const t0 = performance.now()
-  const init = await fsp.initialize({searchFolders: [{uri: 'file://' + REPO, name: 'repo'}]})
-  meta.fspServer = init.serverInfo
-  meta.fspVersion = Bun.spawnSync([opts.fsp, '--version']).stdout.toString().trim()
-  meta.fspCapabilities = init.capabilities
+  const init = await srv.initialize({searchFolders: [{uri: 'file://' + REPO, name: 'repo'}]})
+  // `fsp` keeps the fields of the two-arm runs; another FSP arm has a record of its own under `fspArms`.
+  const m = arm === 'fsp' ? meta : ((meta.fspArms ??= {})[arm] = {})
+  const at = arm === 'fsp' ? k => 'fsp' + k : k => k[0].toLowerCase() + k.slice(1)
+  m[at('Server')] = init.serverInfo
+  m[at('Version')] = armVersion(arm, opts)
+  m[at('Capabilities')] = init.capabilities
   // Wait for the hot start of the persisted store: the timed runs measure the served index, not a scan.
   let st
   for (;;) {
-    st = (await fsp.request('workspace/indexStatus', null, 60000)).result
+    st = (await srv.request('workspace/indexStatus', null, 60000)).result
     const f = st?.folders?.[0]
     if (f?.state === 'ready' && (!f.symbolIndex || f.symbolIndex.state === 'ready')) break
-    if (f?.error || performance.now() - t0 > 15 * 60_000) {
-      console.error('the FSP index is not ready:', JSON.stringify(st))
+    if (f?.error || performance.now() - t0 > (arm === 'fsp' ? 15 : 60) * 60_000) {
+      console.error(`the ${arm} index is not ready:`, JSON.stringify(st))
       process.exit(2)
     }
     await Bun.sleep(500)
   }
-  meta.fspStatus = st
-  meta.fspReadyMs = performance.now() - t0
+  m[at('Status')] = st
+  m[at('ReadyMs')] = performance.now() - t0
 }
 if (has('accio-serve')) {
   serve = new AccioServe({accio: opts.accio, cwd: REPO})
@@ -289,7 +296,7 @@ if (has('accio-serve')) {
   meta.serveReadyMs = performance.now() - t0
 }
 await Bun.write(opts.meta, JSON.stringify(meta, null, 2))
-console.log(`HEAD ${meta.head.slice(0, 10)}, dirty ${meta.dirtyFiles}, ${meta.accioVersion}, ${meta.proxyInstructions ?? ''} ${meta.fspVersion ?? ''}`)
+console.log(`HEAD ${meta.head.slice(0, 10)}, dirty ${meta.dirtyFiles}, ${meta.accioVersion}, ${meta.proxyInstructions ?? ''} ${meta.fspVersion ?? ''} ${Object.values(meta.fspArms ?? {}).map(a => a.version).join(' ')}`)
 console.log(`queries ${corpus.length}, reps ${REPS}`)
 
 const universe = await loadUniverse()
@@ -305,7 +312,7 @@ for (const e of corpus) {
     const order = (rep + qi) % 2 === 0 ? TOOLS : [...TOOLS].reverse()
     for (const tool of order) {
       if (!toolForm(tool, e)) continue
-      const r = tool === 'ijproxy' ? await runIj(mcp, e, e.limit) : tool === 'fsp' ? await runFsp(fsp, e, e.limit) : tool === 'accio-serve' ? await runServe(serve, e, e.limit) : await runAccio(e, {limit: e.limit, json: false})
+      const r = tool === 'ijproxy' ? await runIj(mcp, e, e.limit) : isFspArm(tool) ? await runFsp(fspSrv[tool], e, e.limit) : tool === 'accio-serve' ? await runServe(serve, e, e.limit) : await runAccio(e, {limit: e.limit, json: false})
       const pass = rep === 0 ? 'warmup' : 'timed'
       const keepHits = tool !== 'accio' && rep === 1
       write({qid: e.qid, tool, pass, rep, ...r, hits: keepHits ? r.hits : undefined, nHits: r.hits?.length ?? r.count ?? null})
@@ -319,7 +326,7 @@ for (const e of corpus) {
   const grade = {}
   if (has('ijproxy') && e.ijproxy) write({qid: e.qid, tool: 'ijproxy', pass: 'grade', ...(grade.ijproxy = await runIj(mcp, e, GRADE_LIMIT))})
   // A query FSP has no request for is still recorded: an `unsupported` answer, graded as a miss.
-  if (has('fsp') && ['text', 'regex', 'file', 'symbol'].includes(e.kind)) write({qid: e.qid, tool: 'fsp', pass: 'grade', ...(grade.fsp = await runFsp(fsp, e, GRADE_LIMIT))})
+  for (const arm of FSP_ARMS.filter(has)) if (['text', 'regex', 'file', 'symbol'].includes(e.kind)) write({qid: e.qid, tool: arm, pass: 'grade', ...(grade[arm] = await runFsp(fspSrv[arm], e, GRADE_LIMIT))})
   if (has('accio') && e.accio) write({qid: e.qid, tool: 'accio', pass: 'grade', ...(grade.accio = await runAccio(e, {limit: GRADE_LIMIT, json: true}))})
   if (has('accio-serve') && toolForm('accio-serve', e)) write({qid: e.qid, tool: 'accio-serve', pass: 'grade', ...(grade['accio-serve'] = await runServe(serve, e, GRADE_LIMIT))})
   // Snapshot the files the grader reads.
@@ -348,5 +355,5 @@ meta.drifted = drifted
 await Bun.write(opts.meta, JSON.stringify(meta, null, 2))
 console.log(`done; drifted files ${drifted.length}; HEAD at end ${meta.headAtEnd.slice(0, 10)}`)
 mcp?.close()
-await fsp?.shutdown()
+for (const srv of Object.values(fspSrv)) await srv.shutdown()
 await serve?.close()
