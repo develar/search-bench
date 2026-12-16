@@ -7,7 +7,7 @@ import {existsSync, readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {parseArgs} from 'node:util'
 import {readJsonl} from './lib/jsonl.mjs'
-import {checkBuild, checkCoverage, checkFresh, checkMeta, checkNumbers, checkRuns, checkServeEqualsCli, checkStructure, checkSubstitutes, checkVersions} from './lib/checks.mjs'
+import {ACCIO_FSP_PHASES, BUILD_PHASES, checkBuild, checkCoverage, checkFresh, checkMeta, checkNumbers, checkRuns, checkServeEqualsCli, checkStructure, checkSubstitutes, checkVersions} from './lib/checks.mjs'
 
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
@@ -48,7 +48,7 @@ const libs = read(D('libs-fsp.json'))
 const caps = read(D('capabilities-fsp.json'))
 const numbers = read(join(opts.report, 'compare-fsp.numbers.json'))
 
-section('build', build, () => checkBuild(build))
+section('build', build, () => checkBuild(build, {required: [...BUILD_PHASES, ...(meta?.tools?.includes('accio-fsp') ? ACCIO_FSP_PHASES : [])]}))
 section('runs', runs && meta, () => {
   // The queries of the run: the corpus entries the run has a record of, so a `--max` or `--qid` run checks its own.
   const ran = new Set(runs.map(r => r.qid))
@@ -64,6 +64,9 @@ section('numbers', numbers && build && runs && grades, () => checkNumbers({numbe
 section('versions', true, () => checkVersions([
   {file: 'run-meta-fsp.json', accio: meta?.accioVersion, fsp: meta?.fspVersion},
   {file: 'fresh-fsp.json', accio: fresh?.accioVersion, fsp: fresh?.fspVersion},
+  // `accio fsp` is the same binary as the accio arms.
+  {file: 'run-meta-fsp.json (accio-fsp)', accio: meta?.fspArms?.['accio-fsp']?.version},
+  {file: 'fresh-fsp.json (accio-fsp)', accio: fresh?.accioFspVersion},
   {file: 'libs-fsp.json', accio: libs?.accioVersion},
   {file: 'capabilities-fsp.json', accio: caps?.accioVersion, fsp: caps?.fspVersion},
 ]))

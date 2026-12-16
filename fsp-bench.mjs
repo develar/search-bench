@@ -5,6 +5,8 @@
 //
 // Usage: bun fsp-bench.mjs --a <worktree A> --b <worktree B, same commit> [--state ~/.cache/fsp-bench]
 //          [--data data] [--report report] [--fsp-release v0.0.18] [--only run,grade] [--from fresh] [--force]
+//          [--tools accio,accio-serve,fsp,accio-fsp]   the arms; `accio-fsp` is `accio fsp` (lib/arms.mjs), left out
+//                      for an accio without the command
 //          [--smoke]   a short run that tests the tooling: 2 queries of each kind, 1 rep, a move of 50 commits, 2 probes
 //          [--dry-run] print the commands and stop
 // A and B must be clean checkouts of the same commit that nothing else uses during the run (two leases of a pool).
@@ -25,6 +27,7 @@ const {values: opts} = parseArgs({
     accio: {type: 'string', default: 'accio'},
     'fsp-release': {type: 'string', default: 'v0.0.18'},
     fsp: {type: 'string'},
+    tools: {type: 'string', default: 'accio,accio-serve,fsp,accio-fsp'},
     only: {type: 'string'},
     from: {type: 'string'},
     force: {type: 'boolean', default: false},
@@ -41,6 +44,8 @@ const STATE = resolve(opts.state)
 const DATA = resolve(opts.data)
 const REPORT = resolve(opts.report)
 const SMOKE = opts.smoke
+const TOOLS = opts.tools.split(',')
+const ACCIO_FSP = TOOLS.includes('accio-fsp')
 const D = f => join(DATA, f)
 const MARKS = D('fsp-bench')
 mkdirSync(MARKS, {recursive: true})
@@ -82,6 +87,7 @@ const pre = {
 }
 if (!pre.accio) problems.push(`${opts.accio} --version prints nothing`)
 if (!pre.fsp) problems.push(`${FSP} --version prints nothing`)
+if (ACCIO_FSP && Bun.spawnSync([opts.accio, 'fsp', '--help']).exitCode !== 0) problems.push(`${opts.accio} has no \`fsp\` command: pass --tools without accio-fsp`)
 for (const [name, dir] of [['A', A], ['B', B]]) {
   if (!existsSync(join(dir, '.git'))) problems.push(`${name} ${dir} is no git checkout`)
   else if (gitStatus(dir).length) problems.push(`${name} ${dir} is not clean (git status --porcelain lists ${gitStatus(dir).length} paths)`)
@@ -101,10 +107,10 @@ const servers = () => Bun.spawnSync(['ps', '-A', '-o', 'pid=,command=']).stdout.
     const [pid, exe, sub] = l.split(/\s+/)
     return {pid: Number(pid), exe: exe.split('/').at(-1), sub, line: l}
   })
-  .filter(p => (p.exe === 'accio' && ['watch', 'serve'].includes(p.sub)) || p.exe === 'fsp-server')
+  .filter(p => (p.exe === 'accio' && ['watch', 'serve', 'fsp'].includes(p.sub)) || p.exe === 'fsp-server')
   .filter(p => p.line.includes(A) || p.line.includes(B) || [A, B].includes(cwdOf(p.pid)))
 const homeOf = pid => Bun.spawnSync(['ps', 'eww', '-o', 'command=', '-p', String(pid)]).stdout.toString().split(' ').find(w => w.startsWith('ACCIO_HOME='))?.slice(11)
-const ownHomes = [join(STATE, 'accio-home'), join(STATE, 'accio-home-nolibs')]
+const ownHomes = [join(STATE, 'accio-home'), join(STATE, 'accio-home-nolibs'), join(STATE, 'accio-home-fsp')]
 const stopOwn = () => {
   for (const p of servers()) if (ownHomes.includes(homeOf(p.pid))) process.kill(p.pid)
 }
@@ -125,7 +131,7 @@ if (problems.length) {
 const ACCIO_HOME = join(STATE, 'accio-home')
 const FSP_DATA = join(STATE, 'fsp-data')
 const ENV = {BENCH_REPO: A, BENCH_UNIVERSE: D('universe-fsp.txt'), ACCIO_HOME}
-const fspArgs = ['--fsp', FSP, '--fsp-data', FSP_DATA]
+const fspArgs = ['--fsp', FSP, '--fsp-data', FSP_DATA, ...(ACCIO_FSP ? ['--accio-fsp-home', join(STATE, 'accio-home-fsp')] : [])]
 const accioArgs = ['--accio', opts.accio]
 const smoke = (full, short) => (SMOKE ? short : full)
 const reps = smoke('3', '1')
@@ -137,21 +143,23 @@ const smokeQids = () => {
 const STEPS = [
   // The build phases need empty homes for the cold builds: a rerun of `build` starts from a new state directory.
   ['build', ['7-build.mjs', '--a', A, '--b', B, '--fsp', FSP, '--home', STATE, ...accioArgs, '--out', D('build-fsp.json'),
-    '--phases', 'accio-cold,accio-noop,accio-second,accio-cold-nolibs,fsp-cold,fsp-hot,fsp-second,fsp-resident,accio-resident,accio-serve-resident']],
-  ['run', ['4-run.mjs', '--tools', 'accio,accio-serve,fsp', '--kinds', 'text,regex,file,symbol', ...fspArgs, ...accioArgs, '--reps', reps,
+    '--phases', ['accio-cold,accio-noop,accio-second,accio-cold-nolibs,fsp-cold,fsp-hot,fsp-second,fsp-resident,accio-resident,accio-serve-resident',
+      ...(ACCIO_FSP ? ['accio-fsp-cold,accio-fsp-hot,accio-fsp-second,accio-fsp-resident'] : [])].join(',')]],
+  ['run', ['4-run.mjs', '--tools', TOOLS.join(','), '--kinds', 'text,regex,file,symbol', ...fspArgs, ...accioArgs, '--reps', reps,
     '--corpus', D('corpus.jsonl'), '--out', D('runs-fsp.jsonl'), '--meta', D('run-meta-fsp.json'), '--snapshot', D('snapshot-fsp'), ...(SMOKE ? ['--qid', smokeQids()] : [])]],
   ['grade', ['5-grade.mjs', '--corpus', D('corpus.jsonl'), '--runs', D('runs-fsp.jsonl'), '--meta', D('run-meta-fsp.json'), '--snapshot', D('snapshot-fsp'),
     '--grades', D('grades-fsp.jsonl'), '--out', join(REPORT, 'compare-fsp.md')]],
   ['structure', ['9-structure.mjs', ...fspArgs, ...accioArgs, '--reps', reps, '--out', D('structure-fsp.json')]],
   ['coverage', ['10-coverage.mjs', '--calls', D('calls.jsonl'), '--out', D('coverage-fsp.json')]],
   ['facts', ['11-accio-facts.mjs', ...accioArgs, '--floor', D('accio-floor-fsp.json'), '--libs', D('accio-libs-fsp.json')]],
-  ['fresh', ['12-fresh.mjs', ...fspArgs, ...accioArgs, '--move', opts.move ?? smoke('HEAD~10000', 'HEAD~50'), '--out', D('fresh-fsp.json'), ...(SMOKE ? ['--wait-ms', '15000'] : [])]],
+  ['fresh', ['12-fresh.mjs', ...fspArgs, ...accioArgs, '--tools', ['fsp,fsp-mark,accio,accio-serve,accio-serve-changed', ...(ACCIO_FSP ? ['accio-fsp,accio-fsp-mark'] : [])].join(','), '--move', opts.move ?? smoke('HEAD~10000', 'HEAD~50'), '--out', D('fresh-fsp.json'), ...(SMOKE ? ['--wait-ms', '15000'] : [])]],
   ['libs', ['13-libs.mjs', ...fspArgs, ...accioArgs, '--calls', D('calls.jsonl'), '--n', smoke('8', '2'), '--reps', reps, ...(SMOKE ? ['--names', 'kotlinx.coroutines.CoroutineScope'] : []), '--out', D('libs-fsp.json')]],
   ['capabilities', ['14-capabilities.mjs', ...accioArgs, ...fspArgs, '--calls', D('calls.jsonl'), '--reps', reps, ...(SMOKE ? ['--substitutes', 'references:3,implementations:1'] : []), '--out', D('capabilities-fsp.json')]],
   ['html', ['8-html-fsp.mjs', '--build', D('build-fsp.json'), '--grades', D('grades-fsp.jsonl'), '--meta', D('run-meta-fsp.json'), '--runs', D('runs-fsp.jsonl'),
     '--floor', D('accio-floor-fsp.json'), '--libs', D('accio-libs-fsp.json'), '--coverage', D('coverage-fsp.json'), '--structure', D('structure-fsp.json'),
     '--universe', D('universe-fsp.txt'), '--fresh', D('fresh-fsp.json'), '--libs-probes', D('libs-fsp.json'), '--capabilities', D('capabilities-fsp.json'),
     '--out', join(REPORT, 'compare-fsp.html')]],
+  ...(ACCIO_FSP ? [['arms', ['18-arms.mjs', '--data', DATA, '--out', join(REPORT, 'compare-arms')]]] : []),
   ['check', ['15-check.mjs', '--data', DATA, '--report', REPORT, '--corpus', D('corpus.jsonl'), '--reps', reps,
     '--require', 'build,runs,structure,coverage,fresh,libs,capabilities,numbers']],
 ]
@@ -185,7 +193,7 @@ function prepare(name, argv) {
   if (name === 'build') {
     const out = D('build-fsp.json')
     if (opts.force) {
-      if (['accio-home', 'accio-home-nolibs', 'fsp-data'].some(d => existsSync(join(STATE, d)))) throw new Error(`--force rebuilds from empty homes: move ${STATE} away first`)
+      if (['accio-home', 'accio-home-nolibs', 'accio-home-fsp', 'fsp-data'].some(d => existsSync(join(STATE, d)))) throw new Error(`--force rebuilds from empty homes: move ${STATE} away first`)
       rmSync(out, {force: true})
     }
     const have = existsSync(out) ? Object.keys(JSON.parse(readFileSync(out, 'utf8'))) : []
@@ -232,4 +240,4 @@ for (const [name, argv] of STEPS) {
 }
 // The watchers the CLI steps started end with the run.
 stopOwn()
-if (!opts['dry-run']) console.log(`\nreport: ${join(REPORT, 'compare-fsp.html')}`)
+if (!opts['dry-run']) console.log(`\nreport: ${join(REPORT, 'compare-fsp.html')}${ACCIO_FSP ? `, ${join(REPORT, 'compare-arms.html')}` : ''}`)

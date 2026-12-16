@@ -40,6 +40,8 @@ const cov = read(opts.coverage)
 const structure = read(opts.structure)
 const UNIVERSE = readFileSync(opts.universe, 'utf8').split('\n').filter(Boolean).length
 const fresh = readIf(opts.fresh)
+// This page is FSP against accio; `accio fsp`, a third arm, has its tables in 18-arms.mjs.
+if (fresh) fresh.runs = fresh.runs.filter(r => !r.tool.startsWith('accio-fsp'))
 const libProbes = readIf(opts['libs-probes'])
 const caps = readIf(opts.capabilities)
 const REPS = Math.max(...runs.filter(r => r.pass === 'timed').map(r => r.rep))
