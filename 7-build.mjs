@@ -4,7 +4,10 @@
 //
 // Usage: bun 7-build.mjs --a <worktree A> --b <worktree B> --fsp <fsp-server> --home <dir> [--phases accio-cold,fsp-cold,...]
 // Phases: accio-cold, accio-noop, accio-second, accio-cold-nolibs (ACCIO_NO_LIBS=1 in a home of its own: the same
-// files FSP indexes), fsp-cold, fsp-hot, fsp-second, fsp-resident, accio-resident, accio-serve-resident.
+// files FSP indexes), fsp-cold, fsp-hot, fsp-second, fsp-resident, accio-resident, accio-serve-resident, and the
+// phases of `accio fsp` as FSP's (lib/arms.mjs): accio-fsp-cold (an empty home of its own, `accio-home-fsp`),
+// accio-fsp-hot (the restart), accio-fsp-second, accio-fsp-resident. An `accio fsp` record has `dataDirBytes`, its
+// home, and no `parts`: accio's split of a home is the CLI's (`accio-cold`), the same index.
 // Output: data/build-fsp.json (one record per phase; a rerun replaces the phases it ran), data/build-fsp/*.log. A build
 // record has `parts`, its index on disk by what it holds (lib/disk.mjs), and `checkout`, the tracked files and bytes;
 // an accio record also has `sizes`, accio's own bytes of each table (`accio stats --sizes`), when the binary has it.
@@ -20,6 +23,7 @@ import {LspStdio} from './lib/lsp-stdio.mjs'
 import {AccioServe} from './lib/accio-serve.mjs'
 import {cpuSeconds, duBytes, killTree, parseTimeL, sampleTree, treeRssKb, warmCheckout} from './lib/proc.mjs'
 import {accioPart, checkoutSize, diskParts, fspPart} from './lib/disk.mjs'
+import {fspLauncher} from './lib/arms.mjs'
 
 const HERE = import.meta.dir
 const {values: opts} = parseArgs({
@@ -38,6 +42,8 @@ for (const k of ['a', 'b', 'fsp', 'home']) if (!opts[k]) throw new Error(`--${k}
 const ACCIO_HOME = join(opts.home, 'accio-home')
 const ACCIO_HOME_NOLIBS = join(opts.home, 'accio-home-nolibs')
 const FSP_DATA = join(opts.home, 'fsp-data')
+const ACCIO_HOME_FSP = join(opts.home, 'accio-home-fsp')
+const launcher = (arm, wrap) => fspLauncher(arm, {fsp: opts.fsp, 'fsp-data': FSP_DATA, accio: opts.accio, 'accio-fsp-home': ACCIO_HOME_FSP}, {wrap})
 // The logs of the phases beside the output: `data/build-fsp.json` → `data/build-fsp/`.
 const LOGS = opts.out.replace(/\.json$/, '')
 mkdirSync(LOGS, {recursive: true})
@@ -92,16 +98,16 @@ async function accioIndex(phase, cwd, {home = ACCIO_HOME, env: extra = {}} = {})
 }
 
 // --- fsp phases: a stdio server with a persistent data dir, from `initialize` to the ready folder and symbol index
-async function fspSession(phase, folders, {waitSymbols = true} = {}) {
+async function fspSession(phase, folders, {waitSymbols = true, arm = 'fsp'} = {}) {
   const log = createWriteStream(join(LOGS, `${phase}.log`))
-  const env = {FSP_DATA_DIR: FSP_DATA}
+  const l = launcher(arm, ['/usr/bin/time', '-l'])
   const cwd = folders[0].uri.slice(7)
   const warm = warmCheckout(cwd)
   const load0 = loadavg()[0]
   const t0 = performance.now()
   // Under `/usr/bin/time -l`, as `accio index` runs: the rusage at the exit counts the server and its children. The
   // pid of the client is the one of `time`; the RSS sampler walks the tree below it.
-  const s = new LspStdio({command: ['/usr/bin/time', '-l', opts.fsp], cwd, env})
+  const s = new LspStdio({command: l.command, cwd, env: l.env})
   let killed = null
   const smp = sampler(s.pid, kb => {
     killed = `tree RSS ${(kb / 1048576).toFixed(1)} GiB over the limit`
@@ -147,14 +153,44 @@ async function fspSession(phase, folders, {waitSymbols = true} = {}) {
   log.write(`rusage ${JSON.stringify(rusage)}\n`)
   log.end()
   return {
-    tool: 'fsp', phase, folders: folders.map(f => f.uri), killed, load: [load0, loadavg()[0]], warm,
+    tool: arm, phase, folders: folders.map(f => f.uri), killed, load: [load0, loadavg()[0]], warm,
     serverInfo: init.serverInfo, capabilities: init.capabilities,
     initMs, folderReadyMs, symbolsReadyMs, indexReady: [...ready.values()], readyLines,
     cpuS: rusage ? rusage.userS + rusage.sysS : null, userS: rusage?.userS ?? null, sysS: rusage?.sysS ?? null, maxRssOfOneProcess: rusage?.maxRssBytes ?? null,
     peakTreeRssKb: mem.peakRssKb, rssSamples: mem.samples,
     status: last, statusSamples: statusLog.filter((_, i) => i % 5 === 0),
-    dataDirBytes: duBytes(FSP_DATA), parts: diskParts(FSP_DATA, fspPart), checkout: checkout(folders[0].uri.replace(/^file:\/\//, '')),
+    dataDirBytes: duBytes(l.store), ...(arm === 'fsp' ? {parts: diskParts(FSP_DATA, fspPart)} : {}), checkout: checkout(folders[0].uri.replace(/^file:\/\//, '')),
   }
+}
+
+// The resident cost of serving one and then two worktrees: the RSS of the idle server after a probe query.
+async function fspResident(arm) {
+  const l = launcher(arm, [])
+  const out = {tool: arm, phase: `${arm}-resident`}
+  for (const [label, folders] of [['one', [opts.a]], ['two', [opts.a, opts.b]]]) {
+    const s = new LspStdio({command: l.command, cwd: opts.a, env: l.env})
+    await s.initialize({searchFolders: folders.map((f, i) => ({uri: uri(f), name: 'w' + i}))})
+    for (;;) {
+      const fs = (await s.request('workspace/indexStatus', null, 120000)).result?.folders ?? []
+      if (fs.length && fs.every(f => f.state === 'ready' && (!f.symbolIndex || f.symbolIndex.state === 'ready'))) break
+      await Bun.sleep(500)
+    }
+    for (const f of folders) {
+      await s.request('workspace/textSearch', {query: 'ApplicationManager', maxResults: 20, dirs: [uri(f)]}, 120000)
+      await s.request('workspace/symbolSearch', {query: 'ApplicationManager', maxResults: 5, dirs: [uri(f)]}, 120000)
+      await s.request('workspace/fileSearch', {query: 'PsiFile', maxResults: 20, dirs: [uri(f)]}, 120000)
+    }
+    await Bun.sleep(10000)
+    const kb = []
+    for (let i = 0; i < 10; i++) {
+      kb.push(treeRssKb(s.pid))
+      await Bun.sleep(1000)
+    }
+    out[label] = {folders, rssKb: kb.sort((x, y) => x - y)[5], cpuS: cpuSeconds(s.pid)}
+    await s.shutdown()
+  }
+  out.dataDirBytes = duBytes(l.store)
+  return out
 }
 
 const PHASES = {
@@ -184,33 +220,17 @@ const PHASES = {
   // A second worktree, seeded from A by `copyOf` (§4).
   'fsp-second': () => fspSession('fsp-second', [{uri: uri(opts.b), name: 'B', copyOf: uri(opts.a)}]),
   // The resident cost of serving one and then two worktrees: the RSS of the idle server after a probe query.
-  'fsp-resident': async () => {
-    const out = {tool: 'fsp', phase: 'fsp-resident'}
-    for (const [label, folders] of [['one', [opts.a]], ['two', [opts.a, opts.b]]]) {
-      const s = new LspStdio({command: [opts.fsp], cwd: opts.a, env: {FSP_DATA_DIR: FSP_DATA}})
-      await s.initialize({searchFolders: folders.map((f, i) => ({uri: uri(f), name: 'w' + i}))})
-      for (;;) {
-        const fs = (await s.request('workspace/indexStatus', null, 120000)).result?.folders ?? []
-        if (fs.length && fs.every(f => f.state === 'ready' && (!f.symbolIndex || f.symbolIndex.state === 'ready'))) break
-        await Bun.sleep(500)
-      }
-      for (const f of folders) {
-        await s.request('workspace/textSearch', {query: 'ApplicationManager', maxResults: 20, dirs: [uri(f)]}, 120000)
-        await s.request('workspace/symbolSearch', {query: 'ApplicationManager', maxResults: 5, dirs: [uri(f)]}, 120000)
-        await s.request('workspace/fileSearch', {query: 'PsiFile', maxResults: 20, dirs: [uri(f)]}, 120000)
-      }
-      await Bun.sleep(10000)
-      const kb = []
-      for (let i = 0; i < 10; i++) {
-        kb.push(treeRssKb(s.pid))
-        await Bun.sleep(1000)
-      }
-      out[label] = {folders, rssKb: kb.sort((x, y) => x - y)[5], cpuS: cpuSeconds(s.pid)}
-      await s.shutdown()
-    }
-    out.dataDirBytes = duBytes(FSP_DATA)
-    return out
+  'fsp-resident': () => fspResident('fsp'),
+  'accio-fsp-cold': async () => {
+    if (existsSync(ACCIO_HOME_FSP)) throw new Error(`${ACCIO_HOME_FSP} exists: a cold build needs an empty home`)
+    mkdirSync(ACCIO_HOME_FSP, {recursive: true})
+    return fspSession('accio-fsp-cold', [{uri: uri(opts.a), name: 'A'}], {arm: 'accio-fsp'})
   },
+  // A new `accio fsp` process over the index the cold phase left: the restart.
+  'accio-fsp-hot': () => fspSession('accio-fsp-hot', [{uri: uri(opts.a), name: 'A'}], {arm: 'accio-fsp'}),
+  // A second worktree; `copyOf` is FSP's seed, which accio does not read: its own shared tables are its seed.
+  'accio-fsp-second': () => fspSession('accio-fsp-second', [{uri: uri(opts.b), name: 'B', copyOf: uri(opts.a)}], {arm: 'accio-fsp'}),
+  'accio-fsp-resident': () => fspResident('accio-fsp'),
   // The resident cost of `accio serve`, the server form: one process per worktree, idle after a few queries.
   'accio-serve-resident': async () => {
     const out = {tool: 'accio', phase: 'accio-serve-resident'}
