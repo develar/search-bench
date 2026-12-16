@@ -14,10 +14,10 @@
 //
 // Tools: `fsp` (polled), `fsp-mark` (the first text and file request carries `highWaterMark`, §6.8), `accio` (the
 // CLI: freshness at query time), `accio-serve` (`accio serve`, no notice), `accio-serve-changed` (`changed` with the
-// path first, as an IDE that saved the file).
+// path first, as an IDE that saved the file), `accio-fsp` and `accio-fsp-mark` (`accio fsp`, as `fsp` and `fsp-mark`).
 //
-// Usage: BENCH_REPO=<worktree> ACCIO_HOME=<home> bun 12-fresh.mjs --fsp <fsp-server> --fsp-data <dir>
-//          [--scenarios edit,add,delete,move] [--tools fsp,fsp-mark,accio,accio-serve,accio-serve-changed]
+// Usage: BENCH_REPO=<worktree> ACCIO_HOME=<home> bun 12-fresh.mjs --fsp <fsp-server> --fsp-data <dir> [--accio-fsp-home <dir>]
+//          [--scenarios edit,add,delete,move] [--tools fsp,fsp-mark,accio,accio-serve,accio-serve-changed,accio-fsp,accio-fsp-mark]
 //          [--move HEAD~10000] [--wait-ms 30000] [--out data/fresh-fsp.json]
 // The checkout must be clean; the step restores every file it touched and the HEAD it found, and checks both.
 import {existsSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs'
@@ -26,6 +26,7 @@ import {parseArgs} from 'node:util'
 import {loadavg} from 'node:os'
 import {LspStdio} from './lib/lsp-stdio.mjs'
 import {AccioServe} from './lib/accio-serve.mjs'
+import {FSP_ARMS, armVersion, fspLauncher, isFspArm} from './lib/arms.mjs'
 import {REPO} from './lib/universe.mjs'
 import {duBytes, fspReady, gitHeadOf, gitStatus, sampleTree} from './lib/proc.mjs'
 
@@ -34,6 +35,7 @@ const {values: opts} = parseArgs({
   options: {
     fsp: {type: 'string'},
     'fsp-data': {type: 'string'},
+    'accio-fsp-home': {type: 'string'},
     accio: {type: 'string', default: 'accio'},
     scenarios: {type: 'string', default: 'edit,add,delete,move'},
     tools: {type: 'string', default: 'fsp,fsp-mark,accio,accio-serve,accio-serve-changed'},
@@ -82,7 +84,10 @@ const FSP = {
   symbol: q => ['workspace/symbolSearch', {query: q, matchMode: 'exact', isCaseSensitive: true, maxResults: 20}],
 }
 
-const ctx = {fsp: null, serve: null}
+const ctx = {fsp: {}, serve: null}
+// The FSP arm of a tool: `fsp-mark` asks `fsp`, `accio-fsp-mark` asks `accio-fsp`.
+const armOf = tool => tool.replace(/-mark$/, '')
+const isMark = tool => tool.endsWith('-mark') && isFspArm(armOf(tool))
 async function ask(tool, kind, q, {mark} = {}) {
   if (tool === 'accio') {
     const p = Bun.spawn([opts.accio, ...CLI_ARGV[kind](q), '--format', 'json'], {cwd: REPO, env: ENV, stdout: 'pipe', stderr: 'pipe'})
@@ -102,7 +107,7 @@ async function ask(tool, kind, q, {mark} = {}) {
     return accioFiles(r.result.answer)
   }
   const [m, params] = FSP[kind](q, mark)
-  const r = await ctx.fsp.request(m, params, 600_000)
+  const r = await ctx.fsp[tool].request(m, params, 600_000)
   if (r.error) return {files: new Set(), labels: ['error'], error: `${r.error.code} ${r.error.message}`}
   const res = r.result ?? {}
   return {files: new Set((res.results ?? []).map(x => rel(x.uri))), labels: [res.completeness, res.limitHit ? 'cut' : null, res.note ? 'note' : null].filter(Boolean), note: res.note}
@@ -113,8 +118,8 @@ async function probe(tool, p, t0, waitMs, markAt) {
   let attempts = 0
   let first = null
   for (;;) {
-    const mark = attempts === 0 && tool === 'fsp-mark' && p.kind !== 'symbol' ? markAt : undefined
-    const a = await ask(tool === 'fsp-mark' ? 'fsp' : tool, p.kind, p.q, {mark})
+    const mark = attempts === 0 && isMark(tool) && p.kind !== 'symbol' ? markAt : undefined
+    const a = await ask(armOf(tool), p.kind, p.q, {mark})
     attempts++
     const ok = p.present ? a.files.has(p.present) : !a.files.has(p.absent)
     const at = performance.now() - t0
@@ -140,14 +145,16 @@ function kotlinTargets() {
   return out
 }
 
+// `which`: the tools to serve.
 async function startServers(which) {
-  if (which.includes('fsp') && !ctx.fsp) {
-    ctx.fsp = new LspStdio({command: [opts.fsp], cwd: REPO, env: {FSP_DATA_DIR: opts['fsp-data']}})
-    const init = await ctx.fsp.initialize({searchFolders: [{uri: 'file://' + REPO, name: 'repo'}]})
-    ctx.fspInfo = init.serverInfo
-    await fspReady(ctx.fsp)
+  for (const arm of FSP_ARMS.filter(a => which.some(t => armOf(t) === a))) {
+    if (ctx.fsp[arm]) continue
+    const l = fspLauncher(arm, opts)
+    ctx.fsp[arm] = new LspStdio({command: l.command, cwd: REPO, env: l.env})
+    await ctx.fsp[arm].initialize({searchFolders: [{uri: 'file://' + REPO, name: 'repo'}]})
+    await fspReady(ctx.fsp[arm])
   }
-  if (which.includes('accio-serve') && !ctx.serve) {
+  if (which.some(t => t.startsWith('accio-serve')) && !ctx.serve) {
     ctx.serve = new AccioServe({accio: opts.accio, cwd: REPO})
     await ctx.serve.init()
     for (;;) {
@@ -159,9 +166,10 @@ async function startServers(which) {
   }
 }
 async function stopServers() {
-  await ctx.fsp?.shutdown()
+  for (const srv of Object.values(ctx.fsp)) await srv.shutdown()
   await ctx.serve?.close()
-  ctx.fsp = ctx.serve = null
+  ctx.fsp = {}
+  ctx.serve = null
 }
 
 const result = {
@@ -169,6 +177,7 @@ const result = {
   accioVersion: Bun.spawnSync([opts.accio, '--version']).stdout.toString().trim(),
   fspVersion: Bun.spawnSync([opts.fsp, '--version']).stdout.toString().trim(), runs: [],
 }
+if (TOOLS.some(t => armOf(t) === 'accio-fsp')) result.accioFspVersion = armVersion('accio-fsp', opts)
 const save = () => writeFileSync(opts.out, JSON.stringify(result, null, 1))
 const touched = new Set()
 
@@ -187,7 +196,7 @@ const [editT, delT] = kotlinTargets()
 const tokenOf = (scenario, tool) => `Fspfresh${scenario[0].toUpperCase()}${tool.replace(/\W/g, '')}${Date.now().toString(36)}`
 
 try {
-  if (SCENARIOS.some(s => s !== 'move')) await startServers(fileTools.join(','))
+  if (SCENARIOS.some(s => s !== 'move')) await startServers(fileTools)
   for (const scenario of SCENARIOS.filter(s => s !== 'move')) {
     for (const tool of fileTools) {
       const tok = tokenOf(scenario, tool)
@@ -207,7 +216,7 @@ try {
         probes = [{kind: 'file', q: `**/${delT.name}.kt`, absent: delT.file}, {kind: 'symbol', q: delT.name, absent: delT.file}]
         // The tool must see the file before the deletion, or the scenario proves nothing.
         for (const p of probes) {
-          const a = await ask(tool === 'fsp-mark' ? 'fsp' : tool, p.kind, p.q)
+          const a = await ask(armOf(tool), p.kind, p.q)
           if (!a.files.has(delT.file)) throw new Error(`${tool} does not see ${delT.file} before the deletion (${p.kind})`)
         }
       }
@@ -243,13 +252,13 @@ try {
     if (!onlyHead || !onlyRev) throw new Error(`between ${opts.move} and HEAD no file was ${onlyHead ? 'deleted' : 'added'}: pick a longer move`)
     result.move = {rev, spec: opts.move, changedFiles: diff.length, onlyHead, onlyRev}
     console.log(`move to ${opts.move} (${rev.slice(0, 10)}): ${diff.length} changed files`)
-    for (const tool of TOOLS.filter(t => ['fsp', 'accio', 'accio-serve'].includes(t))) {
-      await startServers(tool)
+    for (const tool of TOOLS.filter(t => ['accio', 'accio-serve', ...FSP_ARMS].includes(t))) {
+      await startServers([tool])
       const legs = []
       for (const [to, present, absent, argv] of [[rev, onlyRev, onlyHead, ['checkout', '--detach', '--quiet', rev]], [head0, onlyHead, onlyRev, backTo()]]) {
-        const srvPid = tool === 'fsp' ? ctx.fsp.pid : tool === 'accio-serve' ? ctx.serve.pid : null
+        const srvPid = isFspArm(tool) ? ctx.fsp[tool].pid : tool === 'accio-serve' ? ctx.serve.pid : null
         const smp = srvPid ? sampleTree(srvPid, 48 * 2 ** 20, () => {}) : null
-        const disk0 = duBytes(tool === 'fsp' ? opts['fsp-data'] : process.env.ACCIO_HOME)
+        const disk0 = duBytes(isFspArm(tool) ? fspLauncher(tool, opts).store : process.env.ACCIO_HOME)
         const tc = performance.now()
         const co = git(...argv)
         if (co.exitCode !== 0) throw new Error(`git checkout ${to}: ${co.stderr.toString()}`)
@@ -261,12 +270,12 @@ try {
           await probe(tool, {kind: 'file', q: absent, absent}, t0, wait),
         ]
         let readyMs = null
-        if (tool === 'fsp') {
-          await fspReady(ctx.fsp, {limitMs: wait})
+        if (isFspArm(tool)) {
+          await fspReady(ctx.fsp[tool], {limitMs: wait})
           readyMs = performance.now() - t0
         }
         const mem = smp?.stop()
-        legs.push({to, checkoutMs, probes, readyMs, peakRssKb: mem?.peakRssKb ?? null, diskBytes: [disk0, duBytes(tool === 'fsp' ? opts['fsp-data'] : process.env.ACCIO_HOME)], load: loadavg()[0]})
+        legs.push({to, checkoutMs, probes, readyMs, peakRssKb: mem?.peakRssKb ?? null, diskBytes: [disk0, duBytes(isFspArm(tool) ? fspLauncher(tool, opts).store : process.env.ACCIO_HOME)], load: loadavg()[0]})
         console.log(`move ${tool.padEnd(12)} → ${to.slice(0, 10)}: checkout ${(checkoutMs / 1000).toFixed(1)} s, ${probes.map(p => `${p.present ? 'appears' : 'disappears'} ${p.correctAtMs == null ? 'STALE' : (p.correctAtMs / 1000).toFixed(1) + ' s'}`).join(', ')}${readyMs ? `, ready ${(readyMs / 1000).toFixed(1)} s` : ''}`)
       }
       result.runs.push({scenario: 'move', tool, legs})
