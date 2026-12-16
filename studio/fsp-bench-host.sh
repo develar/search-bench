@@ -10,7 +10,8 @@
 #
 # Two detached worktrees of $BENCH_IDEA (default ~/projects/idea-1) at <commit> under ~/.cache/fsp-bench-host/wt are
 # A and B; the state is ~/.cache/fsp-bench-host/state-<name of the out dir>, one per run, as each cold build needs
-# empty homes. After a passing run both are removed (the state holds about 30 GiB), the worktrees kept with
+# empty homes, and the data and report are kept beside it in run-<name> (a slot loses its untracked files after the
+# run), then copied into <out dir> for --fetch, after a failure too. After a passing run both are removed (the state holds about 30 GiB), the worktrees kept with
 # FSP_BENCH_KEEP_WORKTREES=1 (a smoke before the full run); after a failure both stay, so the same command resumes at
 # the failed step.
 set -eu
@@ -23,8 +24,9 @@ wt=$root/wt
 state=$root/state-${out:t}
 sb=$root/sb
 
-mkdir -p $out/data $out/report $root
-for f in corpus.jsonl calls.jsonl; do [[ -e $out/data/$f ]] || cp $art/data/$f $out/data/$f; done
+keep=$root/run-${out:t}
+mkdir -p $keep/data $keep/report $out
+for f in corpus.jsonl calls.jsonl; do [[ -e $keep/data/$f ]] || cp $art/data/$f $keep/data/$f; done
 # The scripts run from a directory of their own: the set is read-only to them.
 rm -rf $sb && cp -R $art/sb $sb
 git -C $idea cat-file -e "$commit^{commit}" 2>/dev/null || git -C $idea fetch --quiet origin $commit
@@ -33,17 +35,18 @@ for w in a b; do
   else git -C $idea worktree add --quiet --detach $wt/$w $commit
   fi
 done
-{ uptime; sw_vers 2>/dev/null || uname -a; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize 2>/dev/null; bun --version; git --version; df -h $root | tail -1 } > $out/host.txt 2>&1
-cat $out/host.txt
+{ uptime; sw_vers 2>/dev/null || uname -a; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize 2>/dev/null; bun --version; git --version; df -h $root | tail -1 } >> $keep/host.txt 2>&1
+cat $keep/host.txt
 code=0
-bun $sb/fsp-bench.mjs --a $wt/a --b $wt/b --state $state --data $out/data --report $out/report \
+bun $sb/fsp-bench.mjs --a $wt/a --b $wt/b --state $state --data $keep/data --report $keep/report \
   --accio $art/bin/accio --fsp $art/bin/fsp-server ${=FSP_BENCH_ARGS:-} || code=$?
-uptime >> $out/host.txt
+uptime >> $keep/host.txt
+cp -R $keep/ $out/
 if (( code == 0 )); then
   if [[ -z ${FSP_BENCH_KEEP_WORKTREES:-} ]]; then
     for w in a b; do git -C $idea worktree remove --force $wt/$w; done
     git -C $idea worktree prune
   fi
-  rm -rf $state
+  rm -rf $state $keep
 fi
 exit $code
